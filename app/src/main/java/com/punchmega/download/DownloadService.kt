@@ -33,6 +33,7 @@ class DownloadService : Service() {
     private var slots = Semaphore(2)
     private var configured = false
     private var threadsPerFile = 4
+    private val api = MegaApi()
     private val dao by lazy { QueueDatabase.get(this).queue() }
     private val store by lazy { DownloadStore(this) }
     private lateinit var wakeLock: PowerManager.WakeLock
@@ -118,7 +119,7 @@ class DownloadService : Service() {
             }
             val link = MegaUrlParser.parse(entry.link) ?: error("Invalid saved link")
             if (entry.total > 0) {
-                val url = MegaApi().file(entry.nodeId, if (link.isFolder) link.id else null).getValue("g").jsonPrimitive.content
+                val url = api.cdn(entry.nodeId, if (link.isFolder) link.id else null)
                 val key = MegaCrypto.unpack(MegaCrypto.decode(entry.nodeKey))
                 val pfd = contentResolver.openFileDescriptor(uri, "rw") ?: error("Cannot open pending download")
                 android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { stream -> stream.channel.use { channel ->
@@ -193,7 +194,7 @@ class DownloadService : Service() {
             withContext(NonCancellable) { dao.update(entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else "PAUSED", speed = 0.0)) }
             throw e
         } catch (e: Exception) {
-            DebugLogger.event("Download $id paused: ${e.javaClass.simpleName}")
+            DebugLogger.event("Download $id paused: ${e.javaClass.simpleName}: ${e.message}")
             entry = entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else if (e is QuotaExceededException) "QUOTA" else "PAUSED", speed = 0.0, error = e.message ?: "Download failed")
             dao.update(entry)
             showRecovery(entry)

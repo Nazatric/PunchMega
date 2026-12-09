@@ -47,6 +47,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (unreadable > 0) _error.value = "$unreadable file(s) could not be decrypted and will not be downloaded."
             if (files.none { it.rawKey != null }) { if (unreadable == 0) _error.value = "No files to download."; return@launch }
             val root = tree.nodes.firstOrNull { it.parent == null || tree.nodes.none { n -> n.id == it.parent } }
+            val queue = mutableListOf<DownloadEntry>()
             for (file in files) {
                 val key = file.rawKey ?: continue
                 val parts = mutableListOf<String>()
@@ -56,9 +57,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     parts.add(parent.name); val parentId = parent.parent; parent = tree.nodes.firstOrNull { it.id == parentId }
                 }
                 val directory = SavePathSanitizer.directory(if (tree.link.isFolder) root?.name else null, tree.link.original, parts.reversed())
-                dao.insert(DownloadEntry(link = tree.link.original, nodeId = file.id, nodeKey = key, name = file.name, relativePath = directory, total = file.size))
+                queue.add(DownloadEntry(link = tree.link.original, nodeId = file.id, nodeKey = key, name = file.name, relativePath = directory, total = file.size, sourceId = tree.link.id))
             }
-            if (files.isNotEmpty()) startService(null, -1)
+            var count = 0
+            queue.chunked(100).forEach { count += dao.insertUnique(it) }
+            if (count > 0) startService(null, -1) else _error.value = "These files are already in the queue."
         }
     }
     fun action(action: String, id: Long) {

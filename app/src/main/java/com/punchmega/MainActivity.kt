@@ -138,7 +138,7 @@ class MainActivity : ComponentActivity() {
         error?.let { message -> Row { Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error); TextButton(onClick = { vm.load(text) }) { Text("Retry") } } }
         if (tree == null) {
             Text("Recent links", style = MaterialTheme.typography.titleMedium)
-            LazyColumn { items(recent, key = { it.link }) { item -> Text(item.link, Modifier.fillMaxWidth().clickable { text = item.link; vm.load(text) }.padding(vertical = 12.dp), maxLines = 2) } }
+            LazyColumn { items(recent.distinctBy { it.link }, key = { "recent_${it.link}" }) { item -> Text(item.link, Modifier.fillMaxWidth().clickable { text = item.link; vm.load(text) }.padding(vertical = 12.dp), maxLines = 2) } }
         } else {
             val t = tree!!; val visible = if (node?.folder == true) t.children(node.id) else listOfNotNull(node)
             val filtered = visible.filter { it.name.contains(query, ignoreCase = true) }.let { list -> when (sort) { "Size" -> list.sortedByDescending { if (it.folder) t.filesBelow(it.id).sumOf { f -> f.size } else it.size }; "Type" -> list.sortedWith(compareByDescending<MegaNode> { it.folder }.thenBy { it.name.lowercase() }); else -> list.sortedBy { it.name.lowercase() } } }
@@ -160,7 +160,7 @@ class MainActivity : ComponentActivity() {
             OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             ConnectedChoices(listOf("Name", "Size", "Type"), sort) { sort = it }
             LazyColumn(Modifier.weight(1f)) {
-                items(filtered, key = { it.id }) { item ->
+                items(filtered.distinctBy { it.id }, key = { "node_${if (it.folder) "folder" else "file"}_${it.id}" }) { item ->
                     val files = if (item.folder) t.filesBelow(item.id) else listOf(item)
                     ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(if (item.folder) "${t.children(item.id).size} items · ${formatSize(files.sumOf { it.size })}" else formatSize(item.size), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { Icon(if (item.folder) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
@@ -186,8 +186,8 @@ class MainActivity : ComponentActivity() {
     val context = LocalContext.current
     val entries by vm.downloads.collectAsStateWithLifecycle()
     LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
-        item { Text("Downloads", style = MaterialTheme.typography.headlineMedium) }
-        items(entries, key = { it.id }) { entry ->
+        item(key = "downloads_header") { Text("Downloads", style = MaterialTheme.typography.headlineMedium) }
+        items(entries.distinctBy { it.id }, key = { "download_${it.id}" }) { entry ->
             Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { Column(Modifier.padding(16.dp)) {
                 Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Text("${entry.status} · ${formatSize(entry.downloaded)} / ${formatSize(entry.total)}")
                 if (entry.status == "ACTIVE" && entry.speed > 0) Text("${"%.2f".format(entry.speed / 1048576)} MB/s · ${((entry.total - entry.downloaded) / entry.speed).toLong()}s remaining")

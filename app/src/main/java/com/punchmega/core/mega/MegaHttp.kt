@@ -10,4 +10,7 @@ object MegaHttp {
         .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 })
         .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true).build()
+    val metadataClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS).callTimeout(240, TimeUnit.SECONDS).build()
 }
