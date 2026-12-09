@@ -16,7 +16,7 @@ android {
 dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui); implementation(libs.compose.material3); implementation(libs.compose.icons)
-    implementation(libs.activity.compose); implementation(libs.lifecycle.compose); implementation(libs.core.ktx)
+    implementation(libs.activity.compose); implementation(libs.lifecycle.viewmodel); implementation(libs.lifecycle.viewmodel.compose); implementation(libs.lifecycle.compose); implementation(libs.core.ktx)
     implementation(libs.room.runtime); implementation(libs.room.ktx); ksp(libs.room.compiler)
     implementation(libs.datastore); implementation(libs.serialization); implementation(libs.coroutines); implementation(libs.okhttp)
     testImplementation(libs.junit)

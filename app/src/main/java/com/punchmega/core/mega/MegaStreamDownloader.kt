@@ -1,6 +1,7 @@
 package com.punchmega.core.mega
 
-import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -12,9 +13,9 @@ class QuotaExceededException : java.io.IOException("IP quota reached. Toggle Air
 
 /** Streams to a seekable pending file. The caller owns persistence, publication and deletion. */
 class MegaStreamDownloader(private val client: OkHttpClient = OkHttpClient()) {
-    suspend fun download(url: String, destination: RandomAccessFile, downloadedBytes: Long, totalBytes: Long, key: MegaCrypto.FileKey, onProgress: (Long) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun download(url: String, destination: FileChannel, downloadedBytes: Long, totalBytes: Long, key: MegaCrypto.FileKey, onProgress: suspend (Long) -> Unit) = withContext(Dispatchers.IO) {
         require(downloadedBytes in 0..totalBytes)
-        require(destination.length() >= downloadedBytes) { "Persisted offset exceeds file length" }
+        require(destination.size() >= downloadedBytes) { "Persisted offset exceeds file length" }
         val offset = downloadedBytes - downloadedBytes % 16
         val request = Request.Builder().url(url).header("Range", "bytes=$offset-").build()
         client.newCall(request).execute().use { response ->
@@ -26,7 +27,7 @@ class MegaStreamDownloader(private val client: OkHttpClient = OkHttpClient()) {
                 if (match.groupValues[1].toLong() != offset || match.groupValues[3].toLong() != totalBytes) throw java.io.IOException("Incorrect Content-Range")
             }
             val input = response.body?.byteStream() ?: throw java.io.IOException("Empty CDN response")
-            destination.setLength(offset); destination.seek(offset); onProgress(offset)
+            destination.truncate(offset); destination.position(offset); onProgress(offset)
             val cipher = MegaCrypto.ctr(key, offset); val buffer = ByteArray(64 * 1024); var position = offset
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -35,10 +36,10 @@ class MegaStreamDownloader(private val client: OkHttpClient = OkHttpClient()) {
                 if (count == 0) continue
                 if (position + count > totalBytes) throw java.io.IOException("CDN response exceeds expected size")
                 val plain = cipher.update(buffer, 0, count)
-                if (plain != null) { destination.write(plain); position += plain.size; onProgress(position) }
+                if (plain != null) { val out = ByteBuffer.wrap(plain); while (out.hasRemaining()) destination.write(out); position += plain.size; onProgress(position) }
             }
             val tail = cipher.doFinal()
-            if (tail.isNotEmpty()) { destination.write(tail); position += tail.size; onProgress(position) }
+            if (tail.isNotEmpty()) { val out = ByteBuffer.wrap(tail); while (out.hasRemaining()) destination.write(out); position += tail.size; onProgress(position) }
             if (position != totalBytes) throw java.io.EOFException("Incomplete download: $position / $totalBytes")
         }
     }

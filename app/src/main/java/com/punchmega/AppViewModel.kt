@@ -1,0 +1,58 @@
+package com.punchmega
+
+import android.app.Application
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.punchmega.core.mega.*
+import com.punchmega.data.*
+import com.punchmega.download.DownloadService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val dao = QueueDatabase.get(app).queue()
+    val settings = SettingsRepository(app)
+    val prefs = settings.data.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), Settings())
+    val downloads = dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recent = dao.recent().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _tree = MutableStateFlow<MegaTree?>(null); val tree = _tree.asStateFlow()
+    private val _loading = MutableStateFlow(false); val loading = _loading.asStateFlow()
+    private val _error = MutableStateFlow<String?>(null); val error = _error.asStateFlow()
+    fun load(text: String) {
+        val link = MegaUrlParser.parse(text) ?: run { _error.value = "Enter a valid public Mega link"; return }
+        viewModelScope.launch {
+            _loading.value = true; _error.value = null
+            try { _tree.value = MegaTreeResolver().resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
+            catch (e: Exception) { _error.value = e.message ?: "Could not open link" }
+            finally { _loading.value = false }
+        }
+    }
+    fun enqueue(ids: Set<String>) {
+        val tree = _tree.value ?: return
+        val files = ids.flatMap { tree.filesBelow(it) }.distinctBy { it.id }
+        viewModelScope.launch(Dispatchers.IO) {
+            val root = tree.nodes.firstOrNull { it.parent == null || tree.nodes.none { n -> n.id == it.parent } }
+            for (file in files) {
+                val key = file.rawKey ?: continue
+                val parts = mutableListOf<String>()
+                var parent = tree.nodes.firstOrNull { it.id == file.parent }
+                val seen = mutableSetOf<String>()
+                while (parent != null && parent.id != root?.id && seen.add(parent.id)) {
+                    parts.add(parent.name); val parentId = parent.parent; parent = tree.nodes.firstOrNull { it.id == parentId }
+                }
+                val directory = SavePathSanitizer.directory(if (tree.link.isFolder) root?.name else null, tree.link.original, parts.reversed())
+                dao.insert(DownloadEntry(link = tree.link.original, nodeId = file.id, nodeKey = key, name = file.name, relativePath = directory, total = file.size))
+            }
+            if (files.isNotEmpty()) startService(null, -1)
+        }
+    }
+    fun action(action: String, id: Long) = startService(action, id)
+    private fun startService(action: String?, id: Long) {
+        val app = getApplication<Application>()
+        ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java).setAction(action).putExtra("id", id))
+    }
+}
