@@ -2,6 +2,7 @@ name: Android build
 on: [push, workflow_dispatch]
 permissions:
   contents: read
+  issues: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -11,16 +12,42 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - name: Install Android SDK
+      - name: Setup Android SDK
+        shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          set -o pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$SDKMANAGER" --licenses > /dev/null 2>&1
+          "$SDKMANAGER" --install 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 2>&1 | tee -a ci-build.log
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew testDebugUnitTest --stacktrace
-      - run: ./gradlew assembleDebug --stacktrace
+      - name: Run unit tests
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee -a ci-build.log
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee -a ci-build.log
       - uses: actions/upload-artifact@v4
         with:
           name: PunchMega-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+      - name: Publish failure log to GitHub Issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ISSUE_NUM=$(gh issue list --search 'CI Failure Logs in:title' --state open --json number --jq '.[0].number // empty')
+          if [ -z "$ISSUE_NUM" ]; then
+            ISSUE_NUM=$(gh issue create --title 'CI Failure Logs' --body 'Automated CI failure logs for build debugging.' | grep -oE '[0-9]+$')
+          fi
+          {
+            echo '### Run ${{ github.run_id }} (`${{ github.sha }}`)'
+            echo '```text'
+            tail -n 180 ci-build.log 2>/dev/null || echo 'No ci-build.log captured.'
+            echo '```'
+          } > /tmp/ci_comment.md
+          gh issue comment "$ISSUE_NUM" --body-file /tmp/ci_comment.md
