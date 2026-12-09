@@ -1,6 +1,7 @@
 package com.punchmega.core.mega
 
 import androidx.compose.runtime.Immutable
+import com.punchmega.diagnostics.DebugLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -38,7 +39,7 @@ class MegaTreeResolver(private val api: MegaApi = MegaApi()) {
             val size = metadata.getValue("s").jsonPrimitive.long
             MegaTree(link, listOf(MegaNode(link.id, null, false, name, size, link.key)), link.id)
         } else {
-            decodeFolder(link, api.folder(link.id))
+            decodeFolder(link, api.folder(link.id)) { DebugLogger.event(it) }
         }
     }
     companion object {

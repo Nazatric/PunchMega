@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.punchmega.MainActivity
+import com.punchmega.diagnostics.DebugLogger
 import com.punchmega.core.mega.*
 import com.punchmega.data.*
 import java.io.FileOutputStream
@@ -36,6 +37,7 @@ class DownloadService : Service() {
     private lateinit var wakeLock: PowerManager.WakeLock
     override fun onCreate() {
         super.onCreate()
+        DebugLogger.event("Download service created")
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PunchMega:downloads")
@@ -44,6 +46,7 @@ class DownloadService : Service() {
         val notification = notification("Preparing downloads", 0, 0, -1, 0.0)
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(1, notification)
         if (!wakeLock.isHeld) wakeLock.acquire()
+        DebugLogger.event("Download service action=${intent?.action ?: "start"}")
         val id = intent?.getLongExtra("id", -1) ?: -1
         synchronized(lock) { activeCommands++; latestStartId = startId }
         scope.launch {
@@ -110,7 +113,7 @@ class DownloadService : Service() {
             }
             entry = entry.copy(status = "ACTIVE", error = null); dao.update(entry)
             val uri = entry.uri?.let(Uri::parse) ?: store.create(entry.name, entry.relativePath).also {
-                entry = entry.copy(uri = it.toString()); dao.update(entry)
+                entry = entry.copy(uri = it.toString()); dao.update(entry); DebugLogger.event("Created pending MediaStore uri=$it")
             }
             val link = MegaUrlParser.parse(entry.link) ?: error("Invalid saved link")
             if (entry.total > 0) {
@@ -124,6 +127,7 @@ class DownloadService : Service() {
                         var segments = if (oldSegments.isNotEmpty()) oldSegments else SegmentedDownloader.ranges(entry.total, threadsPerFile).map { range ->
                             DownloadSegment(id, range.index, range.start, range.end, entry.downloaded.coerceIn(range.start, range.end))
                         }.also { dao.saveSegments(it) }
+                        DebugLogger.event("Download $id using ${segments.size} segments: ${segments.joinToString { "${it.start}-${it.end - 1}" }}")
                         val updateLock = Mutex()
                         var lastPersist = 0L
                         val samples = java.util.ArrayDeque<Pair<Long, Long>>()
@@ -151,6 +155,7 @@ class DownloadService : Service() {
                                 }
                             }
                         } catch (e: RangeUnsupportedException) {
+                            DebugLogger.event("Download $id: range unsupported, restarting sequentially")
                             segmented = false
                         } finally {
                             withContext(NonCancellable) { updateLock.withLock { dao.saveSegments(segments); dao.update(entry) } }
@@ -177,11 +182,13 @@ class DownloadService : Service() {
 
             }
             entry = entry.copy(status = "PUBLISHING", downloaded = entry.total); dao.update(entry)
-            store.publish(uri); dao.update(entry.copy(status = "COMPLETED")); dao.deleteSegments(id)
+            store.publish(uri); dao.update(entry.copy(status = "COMPLETED")); dao.deleteSegments(id); DebugLogger.event("Download $id published uri=$uri")
         } catch (e: CancellationException) {
+            DebugLogger.event("Download $id interrupted")
             withContext(NonCancellable) { dao.update(entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else "PAUSED", speed = 0.0)) }
             throw e
         } catch (e: Exception) {
+            DebugLogger.event("Download $id paused: ${e.javaClass.simpleName}")
             entry = entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else if (e is QuotaExceededException) "QUOTA" else "PAUSED", speed = 0.0, error = e.message ?: "Download failed")
             dao.update(entry)
             showRecovery(entry)
@@ -214,6 +221,6 @@ class DownloadService : Service() {
         }
         return builder.build()
     }
-    override fun onDestroy() { scope.cancel(); if (::wakeLock.isInitialized && wakeLock.isHeld) wakeLock.release(); super.onDestroy() }
+    override fun onDestroy() { DebugLogger.event("Download service destroyed"); scope.cancel(); if (::wakeLock.isInitialized && wakeLock.isHeld) wakeLock.release(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
 }

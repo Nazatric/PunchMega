@@ -1,5 +1,6 @@
 package com.punchmega.core.mega
 
+import com.punchmega.diagnostics.DebugLogger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,7 +16,9 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.client) {
     private suspend fun call(body: JsonObject, folder: String? = null): JsonObject = withContext(Dispatchers.IO) {
         val endpoint = "https://g.api.mega.co.nz/cs?id=${sequence.incrementAndGet()}" + (folder?.let { "&n=$it" } ?: "")
         val req = Request.Builder().url(endpoint).post(JsonArray(listOf(body)).toString().toRequestBody("application/json".toMediaType())).build()
+        DebugLogger.event("API request action=${body["a"]?.jsonPrimitive?.content} folder=${folder != null}")
         client.newCall(req).execute().use { response ->
+            DebugLogger.event("API HTTP ${response.code}")
             if (response.code == 509 || response.code == 429) throw QuotaExceededException()
             check(response.isSuccessful) { "Mega API HTTP ${response.code}" }
             parseResponse(json.parseToJsonElement(response.body?.string() ?: error("Empty API response")))
@@ -25,8 +28,9 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.client) {
         fun parseResponse(element: JsonElement): JsonObject {
             val array = element as? JsonArray ?: throw MegaApiException("Unexpected Mega API response")
             val result = array.firstOrNull() ?: throw MegaApiException("Empty Mega API response")
-            if (result is JsonObject) return result
+            if (result is JsonObject) { DebugLogger.event("API response object fields=${result.keys.joinToString(",")}"); return result }
             val code = (result as? JsonPrimitive)?.intOrNull
+            DebugLogger.event("API error code=$code")
             val message = when (code) {
                 -9 -> "This link or item is unavailable."
                 -16 -> "Access to this item is blocked."

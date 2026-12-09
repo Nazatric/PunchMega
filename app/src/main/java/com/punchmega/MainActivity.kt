@@ -50,6 +50,7 @@ import androidx.navigation.compose.rememberNavController
 import kotlinx.serialization.Serializable
 import com.punchmega.core.mega.*
 import com.punchmega.data.*
+import com.punchmega.diagnostics.DebugLogger
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -221,6 +222,20 @@ class MainActivity : ComponentActivity() {
         ConnectedChoices(listOf("1", "4", "6", "8", "Max"), if (settings.threads == 0) "Max" else settings.threads.toString()) { value -> scope.launch { vm.settings.setThreads(if (value == "Max") 0 else value.toInt()) } }
         Text("Changes apply to the next download session.", style = MaterialTheme.typography.bodySmall)
         Text("Save location: Downloads/PunchMega/<Folder or Link>")
+        HorizontalDivider()
+        Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Enable debug logging", Modifier.weight(1f)); Switch(settings.debugLogging, { value -> scope.launch { vm.settings.setDebug(value) } })
+        }
+        AnimatedVisibility(settings.debugLogging) {
+            Column {
+                Text("Downloads/PunchMega/Logs/")
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton(onClick = { DebugLogger.flush() }) { Text("Flush log", maxLines = 1, softWrap = false) }
+                    TextButton(onClick = { DebugLogger.clear() }) { Text("Clear logs", maxLines = 1, softWrap = false) }
+                }
+            }
+        }
     }
 }
 private fun formatSize(bytes: Long): String = when { bytes >= 1_073_741_824 -> "%.2f GB".format(bytes / 1_073_741_824.0); bytes >= 1_048_576 -> "%.2f MB".format(bytes / 1_048_576.0); bytes >= 1024 -> "%.1f KB".format(bytes / 1024.0); else -> "$bytes B" }

@@ -8,14 +8,16 @@ import kotlinx.coroutines.flow.map
 
 private val Context.store by preferencesDataStore("settings")
 @Immutable
-data class Settings(val theme: String = "System", val oled: Boolean = false, val dynamic: Boolean = true, val concurrency: Int = 2, val threads: Int = 4)
+data class Settings(val theme: String = "System", val oled: Boolean = false, val dynamic: Boolean = true, val concurrency: Int = 2, val threads: Int = 4, val debugLogging: Boolean = false)
 class SettingsRepository(private val context: Context) {
+    private val debug = booleanPreferencesKey("debug_logging")
     private val theme = stringPreferencesKey("theme")
     private val oled = booleanPreferencesKey("oled")
     private val dynamic = booleanPreferencesKey("dynamic")
     private val threads = intPreferencesKey("threads")
     private val concurrency = intPreferencesKey("concurrency")
-    val data = context.store.data.map { Settings(it[theme] ?: "System", it[oled] ?: false, it[dynamic] ?: true, it[concurrency] ?: 2, it[threads] ?: 4) }
+    val data = context.store.data.map { Settings(it[theme] ?: "System", it[oled] ?: false, it[dynamic] ?: true, it[concurrency] ?: 2, it[threads] ?: 4, it[debug] ?: false) }
+    suspend fun setDebug(value: Boolean) { context.store.edit { it[debug] = value } }
     suspend fun setTheme(value: String) { context.store.edit { it[theme] = value } }
     suspend fun setOled(value: Boolean) { context.store.edit { it[oled] = value } }
     suspend fun setDynamic(value: Boolean) { context.store.edit { it[dynamic] = value } }

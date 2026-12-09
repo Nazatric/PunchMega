@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.punchmega.core.mega.*
 import com.punchmega.data.*
 import com.punchmega.download.DownloadService
+import com.punchmega.diagnostics.DebugLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -26,12 +27,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _error = MutableStateFlow<String?>(null); val error = _error.asStateFlow()
     private val handler = CoroutineExceptionHandler { _, error -> _error.value = error.message ?: "Unexpected error" }
     fun load(text: String) {
-        val link = MegaUrlParser.parse(text) ?: run { _error.value = "Enter a valid public Mega link"; return }
+        DebugLogger.event("Link input length=${text.length}")
+        val link = MegaUrlParser.parse(text) ?: run { DebugLogger.event("Link parsing failed"); _error.value = "Enter a valid public Mega link"; return }
+        DebugLogger.event("Link parsed type=${if (link.isFolder) "folder" else "file"} id=${link.id} keyBytes=${runCatching { MegaCrypto.decode(link.key).size }.getOrDefault(-1)}")
         viewModelScope.launch(handler) {
             _loading.value = true; _error.value = null
             try { _tree.value = MegaTreeResolver().resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
             catch (e: CancellationException) { throw e }
-            catch (e: Throwable) { _tree.value = null; _error.value = e.message ?: "Could not open link" }
+            catch (e: Throwable) { DebugLogger.event("Browse failed: ${e.javaClass.simpleName}"); _tree.value = null; _error.value = e.message ?: "Could not open link" }
             finally { _loading.value = false }
         }
     }
