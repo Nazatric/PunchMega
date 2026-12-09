@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
                 Text("Recent links", style = MaterialTheme.typography.titleMedium)
                 LazyColumn(Modifier.heightIn(max = 240.dp)) {
                     items(recent.distinctBy { it.link }, key = { QueueIdentity.lazy("sheet_recent", it.link) }) { item ->
-                        ListItem(modifier = Modifier.clickable { text = item.link; vm.load(item.link); linkSheetOpen = false }) { Text(item.link, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                        ListItem(headlineContent = { Text(item.link, maxLines = 2, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.clickable { text = item.link; vm.load(item.link); linkSheetOpen = false })
                     }
                 }
                 Spacer(Modifier.height(20.dp))
@@ -186,7 +186,7 @@ class MainActivity : ComponentActivity() {
             Text("Recent links", Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleMedium)
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                 items(recent.distinctBy { it.link }, key = { QueueIdentity.lazy("recent", it.link) }) { item ->
-                    ListItem(modifier = Modifier.clickable { text = item.link; vm.load(text) }) { Text(item.link, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    ListItem(headlineContent = { Text(item.link, maxLines = 2, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.clickable { text = item.link; vm.load(text) })
                 }
             }
         } else {
@@ -235,6 +235,7 @@ class MainActivity : ComponentActivity() {
               LazyColumn(Modifier.fillMaxSize(), state = browserList) {
                 items(filtered, key = { QueueIdentity.lazy(if (it.folder) "folder" else "file", it.id) }) { item ->
                     ListItem(
+                        headlineContent = { Text(item.name.ifBlank { "Unnamed" }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(if (item.folder) "${DownloadText.count(t.children(item.id).size, "item")} · ${formatSize(t.recursiveSize(item.id))}" else formatSize(item.size), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { Icon(if (item.folder) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
                         trailingContent = { Row {
@@ -251,7 +252,7 @@ class MainActivity : ComponentActivity() {
                             } else IconButton(onClick = { enqueue(setOf(item.id)) }) { Icon(Icons.Default.Download, "Download") }
                         } },
                         modifier = Modifier.clickable(enabled = item.folder) { vm.setBrowserFolder(item.id) }
-                    ) { Text(item.name.ifBlank { "Unnamed" }, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    )
                 }
               }
               ScrollControls(browserList)
