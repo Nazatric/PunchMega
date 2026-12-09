@@ -155,7 +155,7 @@ class MainActivity : ComponentActivity() {
             LazyColumn(Modifier.weight(1f)) {
                 items(filtered, key = { it.id }) { item ->
                     val files = if (item.folder) t.filesBelow(item.id) else listOf(item)
-                    ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }) }, supportingContent = { Text(if (item.folder) "${files.size} files · ${formatSize(files.sumOf { it.size })}" else formatSize(item.size)) },
+                    ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }) }, supportingContent = { Text(if (item.folder) "${t.children(item.id).size} items · ${formatSize(files.sumOf { it.size })}" else formatSize(item.size)) },
                         leadingContent = { Icon(if (item.folder) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
                         trailingContent = { Row { Checkbox(item.id in selected, { selected = if (it) selected + item.id else selected - item.id }); IconButton(onClick = { enqueue(setOf(item.id)) }) { Icon(Icons.Default.Download, "Download") } } },
                         modifier = Modifier.clickable(enabled = item.folder) { current = item.id })
@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
             }
             val all = t.filesBelow(t.rootId)
             Box {
-                SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected) }) { Text(if (selected.isEmpty()) "Download All (${all.size}, ${formatSize(all.sumOf { it.size })})" else "Download Selected (${selected.size})") } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
+                SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected) }) { Text(if (selected.isEmpty()) "Download All (${all.size} files, ${formatSize(all.sumOf { it.size })})" else "Download Selected (${selected.size})") } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Download Current Folder" else "Download All") }, onClick = { enqueue(setOf(if (selected.isEmpty()) current ?: t.rootId else t.rootId)); menu = false })
                     DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Select All in Folder" else "Clear Selection") }, onClick = { selected = if (selected.isEmpty()) visible.map { it.id }.toSet() else emptySet(); menu = false })

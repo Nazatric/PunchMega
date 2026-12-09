@@ -16,6 +16,7 @@ class MegaApi(private val client: OkHttpClient = OkHttpClient()) {
         val endpoint = "https://g.api.mega.co.nz/cs?id=${sequence.incrementAndGet()}" + (folder?.let { "&n=$it" } ?: "")
         val req = Request.Builder().url(endpoint).post(JsonArray(listOf(body)).toString().toRequestBody("application/json".toMediaType())).build()
         client.newCall(req).execute().use { response ->
+            if (response.code == 509) throw QuotaExceededException()
             check(response.isSuccessful) { "Mega API HTTP ${response.code}" }
             val result = json.parseToJsonElement(response.body?.string() ?: error("Empty API response")).jsonArray.first()
             require(result is JsonObject) { "Mega API error: $result" }
