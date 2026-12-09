@@ -97,7 +97,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val rootName = SavePathSanitizer.rootName(if (tree.link.isFolder) root?.name else null, tree.link.original)
             val zipBase = buildString { rootName.codePoints().limit(76).forEach { appendCodePoint(it) } }
             val name = zipBase + ".zip"
-            val queue = DownloadEntry(link = tree.link.original, nodeId = tree.rootId, nodeKey = "", name = name, relativePath = "Download/PunchMega/", total = readable.sumOf { it.size }, sourceId = tree.link.id, saveMode = "zip", totalFiles = readable.size)
+            val selectionDigest = java.security.MessageDigest.getInstance("SHA-256").apply {
+                readable.map { it.id }.sorted().forEach { update(it.toByteArray(Charsets.UTF_8)); update(0) }
+            }.digest().joinToString("") { "%02x".format(it) }
+            val queue = DownloadEntry(link = tree.link.original, nodeId = selectionDigest, nodeKey = "", name = name, relativePath = "Download/PunchMega/", total = readable.sumOf { it.size }, sourceId = tree.link.id, saveMode = "zip", totalFiles = readable.size)
             if (dao.insertArchive(queue, items) != 0L) startService(null, -1) else _error.value = "This archive is already in the queue."
         }
     }
