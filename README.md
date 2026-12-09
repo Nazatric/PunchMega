@@ -1,13 +1,104 @@
-# PunchMega
+<p align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="PunchMega app icon" width="112" />
+</p>
 
-PunchMega is an Android client for public MEGA links, written in Kotlin and Compose. It includes link parsing, AES key and attribute handling, a folder browser, a Room-backed download queue, parallel range transfers, resumable CTR streaming into pending MediaStore Downloads, a data-sync foreground service, and preference-backed settings.
+<h1 align="center">PunchMega</h1>
 
-The GitHub Actions workflow runs JVM unit tests and assembles debug and R8-minified release APKs. It produces ARM32, ARM64 and universal releases; signing activates when the four documented Android keystore secrets are configured. Failed build diagnostics are published to the repository's CI Failure Logs issue. No local Android SDK is required to inspect the sources.
+<p align="center">
+  A straightforward Android app for browsing public MEGA links and getting their files onto your device.
+  <br />
+  Paste a link, choose what you need, and keep an eye on the download queue while PunchMega does the work.
+</p>
 
-Debug logging is opt-in. When enabled, logs are saved under `Downloads/PunchMega/Logs/`. Public link fragments are redacted, but logs may contain device information, file handles and stack traces; review before sharing.
+<p align="center">
+  <a href="https://github.com/Nazatric/PunchMega/actions/workflows/android-build.yml"><img src="https://github.com/Nazatric/PunchMega/actions/workflows/android-build.yml/badge.svg" alt="Android build status" /></a>
+  <img src="https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white" alt="Android 10 and later" />
+  <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache 2.0 license" /></a>
+</p>
 
-**Limitations:** Live MEGA transfers, MediaStore behavior, layout at large font scales and performance have not been verified on physical devices. Downloads do not currently verify MEGA's file MAC; do not rely on downloaded data for integrity-sensitive use.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#downloads-and-resuming">Downloads and resuming</a> ·
+  <a href="#builds-and-validation">Builds and validation</a> ·
+  <a href="#privacy-and-known-limitations">Privacy and limitations</a>
+</p>
 
-The MEGA brand vector is derived from the Simple Icons MEGA icon (https://github.com/simple-icons/simple-icons).
+## What it does
 
-ZIP mode stages up to four small files in the app cache and streams larger files into an uncompressed ZIP. ZIP entries are committed individually to Room after their local record and data descriptor are durably written. Resuming truncates only an uncommitted tail, retains packed entries, and rewrites the ZIP64 central directory at completion; normal file downloads retain their per-segment resume state.
+PunchMega is an independent Android client for **public MEGA links**. Browse a shared folder, select individual files or folders, and download them to your device. The queue stays in the app, so you can pause, resume, retry, or cancel work without losing track of what is happening.
+
+It is not affiliated with or endorsed by MEGA.
+
+## Quick start
+
+### Install the app
+
+The project publishes APKs as GitHub Actions artifacts rather than as GitHub Releases:
+
+1. Open [Android build runs](https://github.com/Nazatric/PunchMega/actions/workflows/android-build.yml) and choose a successful run.
+2. Download the **debug APK** for testing, or the release APK artifact provided by that run.
+3. Install the APK on an Android device running Android 10 (API 29) or newer. Android may ask you to allow installation from the app you used to open the APK.
+
+Release builds are signed only when the repository's signing secrets are configured; otherwise the workflow uploads unsigned release APKs.
+
+### Start a download
+
+1. Open PunchMega and paste a public MEGA link, or share a MEGA link to PunchMega from another app.
+2. Browse the folder. Use search or the folder actions menu to find the files you want.
+3. Select files or choose a folder action. You can download items individually or package a folder/selection as a ZIP.
+4. Follow progress and manage transfers from **Downloads**. Files are saved under `Download/PunchMega/`.
+
+ZIP archives are stored as uncompressed ZIP64 files. Large archives can take a while; the queue displays packed-file progress and can resume from committed archive entries after an interruption.
+
+## Features
+
+- **Explore public links.** Open links from the clipboard, pasted text, or Android's Share/Open flows; revisit recent links, search a folder, and navigate its breadcrumbs.
+- **Choose what to save.** Download a file, a folder, selected items, or a folder/selection as a ZIP archive.
+- **Keep transfers manageable.** See status, progress, speed, and estimated time remaining. Pause, resume, retry, cancel, share completed files, or open their destination.
+- **Resume long work.** Regular file downloads retain segment checkpoints. ZIP downloads record completed entries and recover an incomplete trailing entry on resume.
+- **Fit the app to your device.** Adjust appearance, save mode, concurrent-file and per-file thread limits, battery optimization guidance, and optional debug logging in Settings.
+- **Continue in the background.** Transfers run in a foreground service with notification controls and configurable wake/Wi-Fi locks.
+
+## Downloads and resuming
+
+PunchMega writes files into Android's Downloads collection under `Download/PunchMega/`. The app keeps an on-device Room queue with transfer state so it can continue supported downloads after a pause or process restart.
+
+If MEGA rate-limits a transfer, a link expires, or connectivity stays unavailable, the queue may need you to retry or resume after the underlying issue clears. MEGA's transfer quota is controlled by MEGA, not by PunchMega.
+
+For ZIP mode, small files are staged in the app cache and larger files stream into the archive. Completed entries are checkpointed; after an interruption, PunchMega retains those entries, discards only an unfinished tail, and writes the ZIP64 directory when the archive is complete.
+
+## Builds and validation
+
+The [Android build workflow](.github/workflows/android-build.yml) runs on pushes and can also be started manually. It provisions JDK 17 and the Android SDK, runs JVM unit tests, builds the debug APK, and assembles and verifies release APKs.
+
+The workflow produces three release variants:
+
+| Variant | ABI |
+| --- | --- |
+| `arm32` | `armeabi-v7a` |
+| `arm64` | `arm64-v8a` |
+| `universal` | Both supported ARM ABIs |
+
+The unit-test task is `./gradlew testDebugUnitTest`; CI runs it before packaging. Release APK signing uses the repository secrets `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` when they are configured. Otherwise, the workflow marks and uploads the release APKs as unsigned.
+
+## Privacy and known limitations
+
+- PunchMega works with public links; it does not ask for a MEGA account password.
+- A public MEGA link can contain the decryption key in its fragment. Treat the full link as sensitive and share it only with people you trust.
+- Debug logging is off by default. When enabled, logs are saved under `Downloads/PunchMega/Logs/`. Link fragments are redacted, but a log can still contain device details, file handles, and stack traces. Review it before sharing.
+- PunchMega currently does not verify MEGA's file MAC after download. Do not use it as the sole integrity check for data where corruption would have serious consequences.
+- Transfer availability, quota, and link validity depend on MEGA and the network connection.
+
+## Contributing
+
+Bug reports, clear reproduction steps, and focused pull requests are welcome. For a transfer issue, include the app version, Android version, whether it was a regular download or ZIP, and a debug log only after reviewing it for sensitive details.
+
+The Android build workflow is the project's source of truth for tests and APK validation. A change is not considered verified until that workflow passes.
+
+## License and acknowledgements
+
+PunchMega is licensed under the [Apache License 2.0](LICENSE).
+
+The MEGA brand vector is derived from the [Simple Icons MEGA icon](https://github.com/simple-icons/simple-icons). PunchMega is an independent project and is not affiliated with MEGA.
