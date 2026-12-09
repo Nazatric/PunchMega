@@ -33,6 +33,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import kotlinx.serialization.Serializable
 import com.punchmega.core.mega.*
 import com.punchmega.data.*
 import kotlinx.coroutines.launch
@@ -47,6 +54,10 @@ class MainActivity : ComponentActivity() {
     private fun accept(intent: Intent?) { incoming.value = when (intent?.action) { Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT); Intent.ACTION_VIEW -> intent.dataString; else -> null } ?: "" }
 }
 
+@Serializable private data object ExploreRoute
+@Serializable private data object DownloadsRoute
+@Serializable private data object SettingsRoute
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable fun PunchApp(incoming: String, vm: AppViewModel = viewModel()) {
     val settings by vm.prefs.collectAsStateWithLifecycle()
@@ -55,11 +66,22 @@ class MainActivity : ComponentActivity() {
     var colors = if (settings.dynamic && Build.VERSION.SDK_INT >= 31) { if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context) } else if (dark) darkColorScheme() else lightColorScheme()
     if (dark && settings.oled) colors = colors.copy(background = Color.Black, surface = Color.Black)
     MaterialExpressiveTheme(colorScheme = colors, motionScheme = MotionScheme.expressive()) {
-        var tab by remember { mutableIntStateOf(0) }
+        val nav = rememberNavController()
+        val backStack by nav.currentBackStackEntryAsState()
         val tabs = listOf("Explore", "Downloads", "Settings")
         val icons = listOf(Icons.Default.Explore, Icons.Default.Download, Icons.Default.Settings)
-        Scaffold(bottomBar = { NavigationBar { tabs.forEachIndexed { index, label -> NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Icon(icons[index], null) }, label = { Text(label) }) } } }) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) { when (tab) { 0 -> Explore(vm, incoming); 1 -> Downloads(vm); else -> SettingsScreen(vm) } }
+        Scaffold(bottomBar = { NavigationBar { tabs.forEachIndexed { index, label -> NavigationBarItem(selected = when (index) { 0 -> backStack?.destination?.hasRoute<ExploreRoute>() == true; 1 -> backStack?.destination?.hasRoute<DownloadsRoute>() == true; else -> backStack?.destination?.hasRoute<SettingsRoute>() == true }, onClick = {
+            when (index) {
+                0 -> nav.navigate(ExploreRoute) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
+                1 -> nav.navigate(DownloadsRoute) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
+                else -> nav.navigate(SettingsRoute) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
+            }
+        }, icon = { Icon(icons[index], null) }, label = { Text(label) }) } } }) { padding ->
+            NavHost(navController = nav, startDestination = ExploreRoute, modifier = Modifier.padding(padding).fillMaxSize()) {
+                composable<ExploreRoute> { Explore(vm, incoming) }
+                composable<DownloadsRoute> { Downloads(vm) }
+                composable<SettingsRoute> { SettingsScreen(vm) }
+            }
         }
     }
 }

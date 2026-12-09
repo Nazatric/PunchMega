@@ -56,8 +56,10 @@ class DownloadService : Service() {
     }
     private suspend fun schedule() {
         if (!configured) { slots = Semaphore(SettingsRepository(this).data.first().concurrency.coerceIn(1, 3)); configured = true }
-        for (entry in dao.pending()) {
-            synchronized(lock) {
+        val pending = dao.pending()
+        val toStart = mutableListOf<Job>()
+        synchronized(lock) {
+            for (entry in pending) {
                 if (jobs[entry.id]?.isActive != true) {
                     val job = scope.launch(start = CoroutineStart.LAZY) {
                         try { slots.withPermit { transfer(entry.id) } } finally {
@@ -66,10 +68,11 @@ class DownloadService : Service() {
                         }
                     }
                     jobs[entry.id] = job
-                    job.start()
+                    toStart.add(job)
                 }
             }
         }
+        toStart.forEach { it.start() }
         if (synchronized(lock) { jobs.isEmpty() }) stopSelf()
     }
     private suspend fun transfer(id: Long) {
