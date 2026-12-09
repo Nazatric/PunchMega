@@ -4,7 +4,7 @@ import org.junit.Test
 class MegaUrlParserTest {
     @Test fun reportedLink() {
         val raw = "https://mega.nz/folder/401H0aoT#2h1JiBk4ttG 68dF2c6KNtA"
-        for (input in listOf(raw, "Check this $raw thanks", raw.replace(" ", "\u200B"))) {
+        for (input in listOf(raw, "Check this $raw thanks", raw.replace(" ", "\u200B"), raw.replace("mega.nz", "mega.\u200Bnz"))) {
             val link = MegaUrlParser.parse(input)!!
             assertEquals("401H0aoT", link.id); assertEquals("2h1JiBk4ttG68dF2c6KNtA", link.key)
             assertEquals(16, MegaCrypto.decode(link.key).size)

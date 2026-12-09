@@ -39,4 +39,18 @@ class MegaStreamDownloaderTest {
             }
         } finally { server.shutdown(); file.delete() }
     }
+    @Test fun ignoredRangeRestartsFromBeginning() = runBlocking {
+        val key = MegaCrypto.unpack(ByteArray(32) { it.toByte() })
+        val plain = ByteArray(111) { (it * 5).toByte() }
+        val ciphertext = MegaCrypto.ctr(key, 0).doFinal(plain)
+        val file = kotlin.io.path.createTempFile().toFile(); val server = MockWebServer()
+        try {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(ciphertext))); server.start()
+            RandomAccessFile(file, "rw").use { target ->
+                target.write(ByteArray(35) { 7 })
+                MegaStreamDownloader().download(server.url("/file").toString(), target.channel, 35, plain.size.toLong(), key) { }
+            }
+            assertArrayEquals(plain, file.readBytes())
+        } finally { server.shutdown(); file.delete() }
+    }
 }

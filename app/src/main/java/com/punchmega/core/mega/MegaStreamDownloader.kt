@@ -16,11 +16,13 @@ class MegaStreamDownloader(private val client: OkHttpClient = MegaHttp.client) {
     suspend fun download(url: String, destination: FileChannel, downloadedBytes: Long, totalBytes: Long, key: MegaCrypto.FileKey, onProgress: suspend (Long) -> Unit) = withContext(Dispatchers.IO) {
         require(downloadedBytes in 0..totalBytes)
         require(destination.size() >= downloadedBytes) { "Persisted offset exceeds file length" }
-        val offset = downloadedBytes - downloadedBytes % 16
-        val request = Request.Builder().url(url).header("Range", "bytes=$offset-").header("Accept-Encoding", "identity").build()
+        val requestedOffset = downloadedBytes - downloadedBytes % 16
+        val request = Request.Builder().url(url).header("Range", "bytes=$requestedOffset-").header("Accept-Encoding", "identity").build()
         client.newCall(request).execute().use { response ->
             if (response.code == 509 || response.code == 429) throw QuotaExceededException()
-            if (response.code != 206 && !(offset == 0L && response.code == 200)) throw java.io.IOException("Unexpected CDN response: ${response.code}")
+            if (response.code != 206 && response.code != 200) throw java.io.IOException("Unexpected CDN response: ${response.code}")
+            // A server that ignores Range returned the full body: discard the old prefix.
+            val offset = if (response.code == 200) 0L else requestedOffset
             if (response.code == 206) {
                 val range = response.header("Content-Range") ?: throw java.io.IOException("Missing Content-Range")
                 val match = Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(range) ?: throw java.io.IOException("Invalid Content-Range")

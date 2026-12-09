@@ -57,7 +57,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (files.isNotEmpty()) startService(null, -1)
         }
     }
-    fun action(action: String, id: Long) = startService(action, id)
+    fun action(action: String, id: Long) {
+        try { startService(action, id) } catch (e: Exception) { _error.value = e.message ?: "Could not start download service" }
+    }
     private fun startService(action: String?, id: Long) {
         val app = getApplication<Application>()
         ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java).setAction(action).putExtra("id", id))

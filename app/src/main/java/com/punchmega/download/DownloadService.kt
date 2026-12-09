@@ -23,7 +23,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.jsonPrimitive
 
 class DownloadService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val handler = CoroutineExceptionHandler { _, error -> DebugLogger.event("Service operation failed: ${error.javaClass.simpleName}") }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + handler)
     private val jobs = mutableMapOf<Long, Job>()
     private val lock = Any()
     private val commandMutex = Mutex()

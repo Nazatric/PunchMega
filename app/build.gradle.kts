@@ -48,7 +48,7 @@ android {
         outputs.all {
             val output = this as ApkVariantOutputImpl
             val abi = output.getFilter(OutputFile.ABI)
-            output.versionCodeOverride = variant.versionCode * 10 + when (abi) { "armeabi-v7a" -> 1; "arm64-v8a" -> 2; else -> 0 }
+            output.versionCodeOverride = variant.versionCode + when (abi) { "armeabi-v7a" -> 1; "arm64-v8a" -> 2; else -> 0 }
             if (variant.buildType.name == "release") {
                 val suffix = when (abi) { "armeabi-v7a" -> "arm32"; "arm64-v8a" -> "arm64"; else -> "universal" }
                 output.outputFileName = "PunchMega-v${variant.versionName}-$suffix-release.apk"

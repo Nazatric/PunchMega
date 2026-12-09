@@ -72,7 +72,8 @@ class MegaTreeResolver(private val api: MegaApi = MegaApi()) {
             }
             val ids = nodes.map { it.id }.toHashSet()
             val roots = nodes.filter { it.folder && (it.parent.isNullOrEmpty() || it.parent !in ids) }
-            val root = roots.firstOrNull { it.id == link.id } ?: roots.firstOrNull() ?: error("Folder root missing")
+            val folderIds = response.mapNotNull { item -> runCatching { item.jsonObject.takeIf { it["t"]?.jsonPrimitive?.int == 1 }?.get("h")?.jsonPrimitive?.content }.getOrNull() }.toSet()
+            val root = roots.firstOrNull { it.id == link.id } ?: roots.firstOrNull { it.id in folderIds } ?: roots.firstOrNull() ?: error("Folder root missing")
             val target = link.targetId ?: root.id
             require(nodes.any { it.id == target && (link.targetIsFolder == null || it.folder == link.targetIsFolder) }) { "Linked node not found" }
             log("Decoded ${nodes.size} nodes; root ${root.id}")

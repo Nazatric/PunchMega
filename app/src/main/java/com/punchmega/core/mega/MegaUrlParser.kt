@@ -11,7 +11,10 @@ object MegaUrlParser {
     private val hostStart = Regex("(?i)(?<![A-Za-z0-9_.-])(?:https?://)?mega\\.(?:nz|co\\.nz)(?=/)")
     private fun whitespace(c: Char) = c.isWhitespace() || Character.isSpaceChar(c) || c == '\u200b' || c == '\ufeff'
     fun parse(input: String): MegaLink? {
-        val start = hostStart.find(input)?.range?.first ?: return null
+        val start = hostStart.find(input)?.range?.first ?: run {
+            val stripped = input.filterNot(::whitespace)
+            return if (stripped != input) parse(stripped) else null
+        }
         val candidate = input.substring(start)
         // Once a full public key has been read, whitespace before chat prose is a delimiter.
         // Whitespace inside the key is ignored, including zero-width spaces.
@@ -45,7 +48,7 @@ object MegaUrlParser {
         }
         if (out.isEmpty()) return null
         val tail = if (index < fragment.length && fragment[index] == '/') {
-            fragment.substring(index).takeWhile { !whitespace(it) }.trimEnd('.', ',', ')', ']', '>')
+            fragment.substring(index).filterNot(::whitespace).trimEnd('.', ',', ')', ']', '>')
         } else ""
         val clean = prefix + head + out + tail
         val url = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
