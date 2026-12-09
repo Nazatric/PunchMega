@@ -15,6 +15,8 @@ import com.punchmega.data.*
 import java.io.FileOutputStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,6 +25,9 @@ class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = mutableMapOf<Long, Job>()
     private val lock = Any()
+    private val commandMutex = Mutex()
+    private var activeCommands = 0
+    private var latestStartId = 0
     private var slots = Semaphore(2)
     private var configured = false
     private val dao by lazy { QueueDatabase.get(this).queue() }
@@ -39,11 +44,14 @@ class DownloadService : Service() {
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(1, notification)
         if (!wakeLock.isHeld) wakeLock.acquire()
         val id = intent?.getLongExtra("id", -1) ?: -1
+        synchronized(lock) { activeCommands++; latestStartId = startId }
         scope.launch {
+            try { commandMutex.withLock {
             when (intent?.action) {
                 "pause", "cancel" -> {
                     val job = synchronized(lock) { jobs[id] }; job?.cancelAndJoin()
                     dao.get(id)?.let { entry ->
+                        if (entry.status == "COMPLETED" || entry.status == "PUBLISHING") return@let
                         if (intent.action == "cancel") entry.uri?.let { store.delete(Uri.parse(it)) }
                         val updated = entry.copy(status = if (intent.action == "cancel") "CANCELLED" else "PAUSED", uri = if (intent.action == "cancel") null else entry.uri, speed = 0.0)
                         dao.update(updated)
@@ -56,6 +64,10 @@ class DownloadService : Service() {
                 }
             }
             schedule()
+            } } finally {
+                synchronized(lock) { activeCommands-- }
+                stopIfIdle()
+            }
         }
         return START_REDELIVER_INTENT
     }
@@ -69,7 +81,7 @@ class DownloadService : Service() {
                     val job = scope.launch(start = CoroutineStart.LAZY) {
                         try { slots.withPermit { transfer(entry.id) } } finally {
                             synchronized(lock) { jobs.remove(entry.id) }
-                            if (currentCoroutineContext().isActive && synchronized(lock) { jobs.isEmpty() }) stopSelf()
+                            stopIfIdle()
                         }
                     }
                     jobs[entry.id] = job
@@ -78,7 +90,10 @@ class DownloadService : Service() {
             }
         }
         toStart.forEach { it.start() }
-        if (synchronized(lock) { jobs.isEmpty() }) stopSelf()
+    }
+    private fun stopIfIdle() {
+        val id = synchronized(lock) { if (jobs.isEmpty() && activeCommands == 0) latestStartId else null }
+        if (id != null) stopSelfResult(id)
     }
     private suspend fun transfer(id: Long) {
         var entry = dao.get(id) ?: return
