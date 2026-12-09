@@ -88,7 +88,7 @@ class ResumableStoredZip64Writer(
                 .putShort(0).putShort(DOS_DATE).putInt(entry.crc32.toInt())
                 .putInt(UINT32_MAX.toInt()).putInt(UINT32_MAX.toInt())
                 .putShort(name.size.toShort()).putShort(28).putShort(0).putShort(0)
-                .putInt(0).putInt(UINT32_MAX.toInt()).put(name)
+                .putShort(0).putInt(0).putInt(UINT32_MAX.toInt()).put(name)
                 .putShort(ZIP64_EXTRA).putShort(24).putLong(entry.size).putLong(entry.size).putLong(entry.localHeaderOffset)
             write(record.ready())
         }
