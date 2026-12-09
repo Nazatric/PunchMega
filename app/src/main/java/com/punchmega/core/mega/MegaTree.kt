@@ -89,7 +89,7 @@ class MegaTreeResolver(private val api: MegaApi = MegaApi(), private val phase: 
                         if (decoded == null && attr != null) "Unreadable item" else decoded?.second.orEmpty(),
                         obj["s"]?.jsonPrimitive?.longOrNull ?: 0,
                         decoded?.first?.let { java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it) })
-                }.onFailure { log("Skipping malformed folder node: ${it.javaClass.simpleName}") }.getOrNull()
+                }.onFailure { log("Skipping malformed folder node: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
             }
             val nodes = decodedNodes.distinctBy { it.id }
             if (nodes.size != decodedNodes.size) log("Ignored duplicate node handles")

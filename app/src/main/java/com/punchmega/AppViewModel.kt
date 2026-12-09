@@ -45,7 +45,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { DebugLogger.event("Link parsed type=${if (link.isFolder) "folder" else "file"} id=${link.id} keyBytes=${runCatching { MegaCrypto.decode(link.key).size }.getOrDefault(-1)}") }
                 _tree.value = MegaTreeResolver(MegaApi(phase = { _phase.value = it }), phase = { _phase.value = it }).resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
             catch (e: CancellationException) { throw e }
-            catch (e: Throwable) { DebugLogger.event("Browse failed: ${e.javaClass.simpleName}"); _tree.value = null; _error.value = e.message ?: "Could not open link" }
+            catch (e: Throwable) { DebugLogger.event("Browse failed: ${e.javaClass.simpleName}: ${e.message}"); _tree.value = null; _error.value = e.message ?: "Could not open link" }
             finally { _loading.value = false }
         }
     }

@@ -24,32 +24,21 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
     @OptIn(ExperimentalSerializationApi::class)
     private suspend fun call(commands: List<JsonObject>, folder: String? = null): JsonArray = withContext(Dispatchers.IO) {
         require(commands.isNotEmpty() && commands.size <= 50)
+        phase("Connecting to Mega...")
         val endpoint = apiUrl.toHttpUrl().newBuilder().addQueryParameter("id", sequence.incrementAndGet().toString()).apply { if (folder != null) addQueryParameter("n", folder) }.build()
         val request = Request.Builder().url(endpoint).post(JsonArray(commands).toString().toRequestBody("application/json".toMediaType())).build()
-        var failure: IOException? = null
-        for (attempt in 0..3) {
-            try {
-                DebugLogger.event("API request count=${commands.size} folder=${folder != null} attempt=${attempt + 1}")
-                return@withContext client.newCall(request).execute().use { response ->
-                    DebugLogger.event("API HTTP ${response.code}")
-                    if (response.code == 509 || response.code == 429) throw QuotaExceededException()
-                    if (!response.isSuccessful) throw MegaApiException("Mega API HTTP ${response.code}", retryable = response.code >= 500)
-                    phase("Downloading folder index...")
-                    val body = response.body ?: throw IOException("Empty API response")
-                    val element = withContext(Dispatchers.Default) { json.decodeFromStream<JsonElement>(body.byteStream()) }
-                    val result = element as? JsonArray ?: throw MegaApiException("Unexpected Mega API response")
-                    if (result.size != commands.size) throw MegaApiException("Unexpected Mega API response count")
-                    result
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (e: IOException) {
-                if (e is QuotaExceededException || (e is MegaApiException && !e.retryable)) throw e
-                failure = e
-                if (attempt == 3) throw e
-                delay(1000L shl attempt)
-            }
+        DebugLogger.event("API request count=${commands.size} folder=${folder != null}")
+        client.newCall(request).execute().use { response ->
+            DebugLogger.event("API HTTP ${response.code}")
+            if (response.code == 509 || response.code == 429) throw QuotaExceededException()
+            if (!response.isSuccessful) throw MegaApiException("Mega API HTTP ${response.code}", retryable = response.code >= 500)
+            phase("Downloading folder index...")
+            val body = response.body ?: throw IOException("Empty API response")
+            val element = withContext(Dispatchers.Default) { json.decodeFromStream<JsonElement>(body.byteStream()) }
+            val result = element as? JsonArray ?: throw MegaApiException("Unexpected Mega API response")
+            if (result.size != commands.size) throw MegaApiException("Unexpected Mega API response count")
+            result
         }
-        throw failure ?: IOException("Mega request failed")
     }
     companion object {
         fun fileCommand(id: String, folder: Boolean): JsonObject = buildJsonObject {
@@ -79,15 +68,18 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
         }
     }
     private suspend fun objects(commands: List<JsonObject>, folder: String?): List<JsonObject> {
-        var failure: MegaApiException? = null
+        var failure: IOException? = null
         for (attempt in 0..3) {
             try { return call(commands, folder).map(::parseObject) }
-            catch (e: MegaApiException) {
-                if (!e.retryable || attempt == 3) throw e
-                failure = e; delay(1000L shl attempt)
+            catch (e: CancellationException) { throw e }
+            catch (e: QuotaExceededException) { throw e }
+            catch (e: IOException) {
+                if ((e is MegaApiException && !e.retryable) || attempt == 3) throw e
+                failure = e
+                delay(1000L shl attempt)
             }
         }
-        throw failure ?: MegaApiException("Mega request failed")
+        throw failure ?: IOException("Mega request failed")
     }
     suspend fun folder(id: String): JsonArray = objects(listOf(buildJsonObject { put("a", "f"); put("c", 1); put("r", 1); put("ca", 1) }), id).first()["f"]?.jsonArray ?: throw MegaApiException("Folder index missing")
     suspend fun file(id: String, folder: String? = null): JsonObject = objects(listOf(fileCommand(id, folder != null)), folder).first()

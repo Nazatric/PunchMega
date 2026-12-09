@@ -248,14 +248,14 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = { vm.clearDone() }) { Text("Clear done", maxLines = 1, softWrap = false) }
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("All" to summary.total, "Active" to summary.active, "Paused" to summary.paused, "Done" to summary.done).forEach { (name, count) ->
+                    listOf("All" to summary.total, "Active" to summary.active, "Paused/Failed" to summary.paused, "Done" to summary.done).forEach { (name, count) ->
                         FilterChip(selected = filter == name, onClick = { vm.setFilter(name) }, label = { Text("$name ($count)", maxLines = 1, softWrap = false) })
                     }
                 }
                 Row {
                     TextButton(enabled = page > 0, onClick = { vm.setPage(page - 1) }) { Text("Previous") }
                     Text("Page ${page + 1}", Modifier.padding(top = 12.dp))
-                    TextButton(enabled = (page + 1) * 100 < when (filter) { "Active" -> summary.active; "Paused" -> summary.paused; "Done" -> summary.done; else -> summary.total }, onClick = { vm.setPage(page + 1) }) { Text("Next") }
+                    TextButton(enabled = (page + 1) * 100 < when (filter) { "Active" -> summary.active; "Paused", "Paused/Failed" -> summary.paused; "Done" -> summary.done; else -> summary.total }, onClick = { vm.setPage(page + 1) }) { Text("Next") }
                 }
             }
         }
