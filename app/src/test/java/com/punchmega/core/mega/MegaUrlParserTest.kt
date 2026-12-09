@@ -16,6 +16,7 @@ class MegaUrlParserTest {
         assertEquals("node", MegaUrlParser.parse("https://mega.nz/folder/abc#key/folder/node")!!.targetId)
         assertEquals(false, MegaUrlParser.parse("https://mega.nz/folder/abc#key/file/node")!!.targetIsFolder)
         assertTrue(MegaUrlParser.parse("mega.nz/#F!abc!key")!!.isFolder)
+        assertTrue(MegaUrlParser.parse("mega.nz/#F ! abc ! k e y")!!.isFolder)
         assertFalse(MegaUrlParser.parse("mega.nz/#!abc!key")!!.isFolder)
         assertEquals("key", MegaUrlParser.parse("https://mega.nz/file/abc#k e y")!!.key)
         assertNull(MegaUrlParser.parse("https://evil.example/file/abc#key"))

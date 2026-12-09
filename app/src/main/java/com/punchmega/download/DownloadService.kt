@@ -222,6 +222,11 @@ class DownloadService : Service() {
         }
         return builder.build()
     }
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        DebugLogger.event("Foreground data-sync time limit reached")
+        scope.cancel()
+        stopSelf()
+    }
     override fun onDestroy() { DebugLogger.event("Download service destroyed"); scope.cancel(); if (::wakeLock.isInitialized && wakeLock.isHeld) wakeLock.release(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
 }
