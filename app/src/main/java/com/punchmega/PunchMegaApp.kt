@@ -6,6 +6,7 @@ import com.punchmega.data.SettingsRepository
 import com.punchmega.diagnostics.DebugLogger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.catch
 
 class PunchMegaApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -18,7 +19,7 @@ class PunchMegaApp : Application() {
             previous?.uncaughtException(thread, error)
         }
         appScope.launch {
-            SettingsRepository(this@PunchMegaApp).data.collect { settings ->
+            SettingsRepository(this@PunchMegaApp).data.catch { emit(com.punchmega.data.Settings()) }.collect { settings ->
                 val wasEnabled = DebugLogger.enabled
                 DebugLogger.enabled = settings.debugLogging
                 if (settings.debugLogging && !wasEnabled) {

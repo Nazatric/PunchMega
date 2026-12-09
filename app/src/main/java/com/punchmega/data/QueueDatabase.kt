@@ -27,6 +27,8 @@ data class RecentLink(@PrimaryKey val link: String, val timestamp: Long)
 data class DownloadSegment(val downloadId: Long, val index: Int, val start: Long, val end: Long, val offset: Long)
 @Entity(tableName = "archive_items", primaryKeys = ["downloadId", "index"], foreignKeys = [ForeignKey(entity = DownloadEntry::class, parentColumns = ["id"], childColumns = ["downloadId"], onDelete = ForeignKey.CASCADE)])
 data class ArchiveItem(val downloadId: Long, val index: Int, val nodeId: String, val nodeKey: String, val path: String, val size: Long)
+@Entity(tableName = "zip_entries", primaryKeys = ["downloadId", "index"], foreignKeys = [ForeignKey(entity = DownloadEntry::class, parentColumns = ["id"], childColumns = ["downloadId"], onDelete = ForeignKey.CASCADE)])
+data class ZipEntryEntity(val downloadId: Long, val index: Int, val path: String, val crc32: Long, val size: Long, val localHeaderOffset: Long, val nextWriteOffset: Long)
 object QueueIdentity {
     fun lazy(section: String, id: String) = "${section}_$id"
     fun pendingKey(item: DownloadEntry) = "${item.sourceId}:${item.nodeId}:${item.saveMode}"
@@ -35,6 +37,10 @@ object QueueIdentity {
 data class QueueSummary(val total: Int, val active: Int, val paused: Int, val done: Int, val completed: Int, val speed: Double, val downloaded: Long, val bytes: Long)
 @Dao interface QueueDao {
     @Insert suspend fun insertArchiveItems(items: List<ArchiveItem>)
+    @Query("SELECT * FROM zip_entries WHERE downloadId = :id ORDER BY `index`") suspend fun zipEntries(id: Long): List<ZipEntryEntity>
+    @Insert suspend fun insertZipEntry(item: ZipEntryEntity)
+    @Query("DELETE FROM zip_entries WHERE downloadId = :id") suspend fun clearZipEntries(id: Long)
+    @Query("DELETE FROM archive_items WHERE downloadId = :id") suspend fun clearArchiveItems(id: Long)
     @Query("SELECT * FROM archive_items WHERE downloadId = :id AND `index` > :after ORDER BY `index` LIMIT 50") suspend fun archivePage(id: Long, after: Int): List<ArchiveItem>
     @Transaction suspend fun insertArchive(entry: DownloadEntry, items: List<ArchiveItem>): Long {
         if (pendingDuplicates(entry.sourceId, entry.nodeId, entry.saveMode) != 0) return 0
@@ -67,7 +73,7 @@ data class QueueSummary(val total: Int, val active: Int, val paused: Int, val do
     @Query("SELECT * FROM recent_links ORDER BY timestamp DESC LIMIT 20") fun recent(): Flow<List<RecentLink>>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun remember(item: RecentLink)
 }
-@Database(entities = [DownloadEntry::class, RecentLink::class, DownloadSegment::class, ArchiveItem::class], version = 6, exportSchema = false)
+@Database(entities = [DownloadEntry::class, RecentLink::class, DownloadSegment::class, ArchiveItem::class, ZipEntryEntity::class], version = 7, exportSchema = false)
 abstract class QueueDatabase : RoomDatabase() {
     abstract fun queue(): QueueDao
     companion object {
@@ -103,6 +109,8 @@ abstract class QueueDatabase : RoomDatabase() {
                     if (archiveBackup) db.execSQL("INSERT INTO archive_items SELECT * FROM pm_archive_backup")
                     if (segmentBackup) db.execSQL("DROP TABLE pm_segments_backup")
                     if (archiveBackup) db.execSQL("DROP TABLE pm_archive_backup")
+                } }, object : Migration(6, 7) { override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("CREATE TABLE IF NOT EXISTS zip_entries (downloadId INTEGER NOT NULL, `index` INTEGER NOT NULL, path TEXT NOT NULL, crc32 INTEGER NOT NULL, size INTEGER NOT NULL, localHeaderOffset INTEGER NOT NULL, nextWriteOffset INTEGER NOT NULL, PRIMARY KEY(downloadId, `index`), FOREIGN KEY(downloadId) REFERENCES downloads(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
                 } }).fallbackToDestructiveMigration(dropAllTables = true).fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true).build().also { instance = it }
         }
     }

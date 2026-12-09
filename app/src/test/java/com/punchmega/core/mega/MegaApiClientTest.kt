@@ -30,4 +30,19 @@ class MegaApiClientTest {
             assertEquals("public", MegaApi.fileCommand("public", false).getValue("p").jsonPrimitive.content)
         } finally { server.shutdown() }
     }
+    @Test fun expiredCdnRefreshBypassesBriefUrlCache() = runBlocking {
+        val server = MockWebServer()
+        try {
+            server.enqueue(MockResponse().setBody("[{\"g\":\"https://cdn.example/old\"}]"))
+            server.enqueue(MockResponse().setBody("[{\"g\":\"https://cdn.example/new\"}]"))
+            server.start()
+            val api = MegaApi(apiUrl = server.url("/cs").toString())
+            assertEquals("https://cdn.example/old", api.cdn("node", "folder"))
+            assertEquals("https://cdn.example/old", api.cdn("node", "folder"))
+            assertEquals(1, server.requestCount)
+            assertEquals("https://cdn.example/new", api.cdn("node", "folder", forceRefresh = true))
+            assertEquals(2, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
 }

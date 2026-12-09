@@ -23,7 +23,7 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
 
     @OptIn(ExperimentalSerializationApi::class)
     private suspend fun call(commands: List<JsonObject>, folder: String? = null): JsonArray = withContext(Dispatchers.IO) {
-        require(commands.isNotEmpty() && commands.size <= 50)
+        require(commands.isNotEmpty() && commands.size <= 100)
         phase("Connecting to Mega...")
         val endpoint = apiUrl.toHttpUrl().newBuilder().addQueryParameter("id", sequence.incrementAndGet().toString()).apply { if (folder != null) addQueryParameter("n", folder) }.build()
         val request = Request.Builder().url(endpoint).post(JsonArray(commands).toString().toRequestBody("application/json".toMediaType())).build()
@@ -83,8 +83,9 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
     }
     suspend fun folder(id: String): JsonArray = objects(listOf(buildJsonObject { put("a", "f"); put("c", 1); put("r", 1); put("ca", 1) }), id).first()["f"]?.jsonArray ?: throw MegaApiException("Folder index missing")
     suspend fun file(id: String, folder: String? = null): JsonObject = objects(listOf(fileCommand(id, folder != null)), folder).first()
-    suspend fun cdn(id: String, folder: String? = null): String {
+    suspend fun cdn(id: String, folder: String? = null, forceRefresh: Boolean = false): String {
         val cacheKey = "${folder.orEmpty()}:$id"
+        if (forceRefresh) cache.remove(cacheKey)
         cache[cacheKey]?.let { if (System.currentTimeMillis() - it.first < 120_000) return it.second }
         val url = secureCdnUrl(file(id, folder)["g"]?.jsonPrimitive?.content ?: throw MegaApiException("Download URL missing"))
         cache[cacheKey] = System.currentTimeMillis() to url
@@ -92,7 +93,7 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
     }
     suspend fun prefetch(folder: String, ids: List<String>) {
         val unique = ids.distinct().filter { id -> cache["$folder:$id"]?.let { System.currentTimeMillis() - it.first < 120_000 } != true }
-        for (chunk in unique.chunked(50)) {
+        for (chunk in unique.chunked(80)) {
             if (chunk.isEmpty()) continue
             val results = try { objects(chunk.map { fileCommand(it, true) }, folder) }
             catch (e: CancellationException) { throw e }

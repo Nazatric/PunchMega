@@ -4,63 +4,144 @@ import android.content.Context
 import com.punchmega.core.mega.*
 import com.punchmega.data.*
 import java.io.File
+import java.nio.channels.FileChannel
 import java.io.RandomAccessFile
-import java.io.OutputStream
-import java.util.Collections
+import java.io.InputStream
 import javax.crypto.CipherInputStream
 import kotlinx.coroutines.*
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.Request
 
-/** Stages at most four small files (32 MiB total); larger files stream directly into the ZIP. */
-class ZipDownloadWorker(private val context: Context, private val dao: QueueDao, private val api: MegaApi) {
-    suspend fun write(entry: DownloadEntry, output: OutputStream, progress: suspend (Long, Int) -> Unit) = withContext(Dispatchers.IO) {
+/** Bounded small-file pipeline with committed STORED ZIP64 entries and seek-safe resume. */
+class ZipDownloadWorker(
+    private val context: Context,
+    private val dao: QueueDao,
+    private val api: MegaApi,
+    private val awaitNetwork: suspend () -> Unit = {}
+) {
+    suspend fun write(entry: DownloadEntry, channel: FileChannel, progress: suspend (Long, Int) -> Unit) = withContext(Dispatchers.IO) {
         val link = MegaUrlParser.parse(entry.link) ?: error("Invalid archive link")
         val folder = if (link.isFolder) link.id else null
-        var bytes = 0L; var packed = 0; var after = -1
-        ZipArchiveWriter(output).use { zip ->
-            while (true) {
-                val page = dao.archivePage(entry.id, after)
-                if (page.isEmpty()) break
-                if (folder != null) api.prefetch(folder, page.map { it.nodeId })
-                var i = 0
-                while (i < page.size) {
-                    currentCoroutineContext().ensureActive()
-                    val first = page[i]
-                    if (first.size <= 8L * 1024 * 1024) {
-                        val group = page.drop(i).takeWhile { it.size <= 8L * 1024 * 1024 }.take(4)
-                        val temporary = Collections.synchronizedList(mutableListOf<File>())
-                        try {
-                            val files = coroutineScope { group.map { item -> async(Dispatchers.IO) {
-                                val temp = File.createTempFile("punchmega_zip_", ".tmp", context.cacheDir); temporary.add(temp)
-                                if (item.size > 0) {
-                                    val url = api.cdn(item.nodeId, folder)
-                                    RandomAccessFile(temp, "rw").use { target ->
-                                        MegaStreamDownloader().download(url, target.channel, 0, item.size, MegaCrypto.unpack(MegaCrypto.decode(item.nodeKey))) { }
-                                    }
-                                }
-                                temp
-                            } }.awaitAll() }
-                            group.zip(files).forEach { (item, file) ->
-                                file.inputStream().use { input -> zip.add(item.path, input, item.size) { n -> bytes += n; progress(bytes, packed) } }
-                                file.delete(); packed++; progress(bytes, packed)
-                            }
-                        } finally { temporary.forEach { it.delete() } }
-                        i += group.size
-                    } else {
-                        val url = api.cdn(first.nodeId, folder)
-                        val request = Request.Builder().url(url).header("Accept-Encoding", "identity").build()
-                        MegaHttp.client.newCall(request).execute().use { response ->
-                            if (response.code == 509 || response.code == 429) throw QuotaExceededException()
-                            if (!response.isSuccessful) throw java.io.IOException("CDN HTTP ${response.code}")
-                            val body = response.body ?: throw java.io.IOException("Empty download")
-                            val cipher = MegaCrypto.ctr(MegaCrypto.unpack(MegaCrypto.decode(first.nodeKey)), 0)
-                            CipherInputStream(body.byteStream(), cipher).use { input -> zip.add(first.path, input, first.size) { n -> bytes += n; progress(bytes, packed) } }
+        val committedRows = dao.zipEntries(entry.id)
+        val committed = committedRows.map { ZipCommittedEntry(it.index, it.path, it.crc32, it.size, it.localHeaderOffset, it.nextWriteOffset) }
+        var committedBytes = committed.sumOf { it.size }
+        val activeBytes = AtomicLong(0L)
+        progress(committedBytes, committed.size)
+        val packedIndexes = committed.mapTo(hashSetOf()) { it.index }
+        val all = mutableListOf<ArchiveItem>()
+        var after = -1
+        while (true) {
+            val page = dao.archivePage(entry.id, after)
+            if (page.isEmpty()) break
+            all += page
+            after = page.last().index
+        }
+        val missing = all.filterNot { it.index in packedIndexes }
+        if (folder != null && missing.isNotEmpty()) api.prefetch(folder, missing.take(80).map { it.nodeId })
+        ResumableStoredZip64Writer(channel, committed).use { writer ->
+            for (batch in missing.chunked(8)) {
+                currentCoroutineContext().ensureActive()
+                if (folder != null) api.prefetch(folder, batch.map { it.nodeId })
+                val small = batch.filter { it.size <= 8L * 1024 * 1024 }
+                val staged = coroutineScope {
+                    small.map { item -> async(Dispatchers.IO) {
+                        downloadSmall(item, folder) { change ->
+                            activeBytes.addAndGet(change)
+                            progress(committedBytes + activeBytes.get().coerceAtLeast(0), packedIndexes.size)
                         }
-                        packed++; progress(bytes, packed); i++
+                    } }.awaitAll().associateBy { it.first }
+                }
+                try {
+                    for (item in batch) {
+                        currentCoroutineContext().ensureActive()
+                        val committedEntry = if (item.size <= 8L * 1024 * 1024) {
+                            val file = staged.getValue(item.index).second
+                            file.inputStream().use { input ->
+                                writer.append(item.index, item.path, input, item.size) { }
+                            }
+                        } else {
+                            appendLarge(writer, item, folder, activeBytes) { active ->
+                                progress(committedBytes + activeBytes.get().coerceAtLeast(0), packedIndexes.size)
+                            }
+                        }
+                        channel.force(true)
+                        dao.insertZipEntry(ZipEntryEntity(entry.id, committedEntry.index, committedEntry.path, committedEntry.crc32,
+                            committedEntry.size, committedEntry.localHeaderOffset, committedEntry.nextWriteOffset))
+                        committedBytes += item.size
+                        activeBytes.addAndGet(-item.size)
+                        packedIndexes.add(item.index)
+                        progress(committedBytes, packedIndexes.size)
+                    }
+                } finally {
+                    staged.values.forEach { it.second.delete() }
+                }
+            }
+            writer.finish()
+        }
+    }
+
+    private suspend fun downloadSmall(item: ArchiveItem, folder: String?, onProgress: (Long) -> Unit): Pair<Int, File> {
+        val temp = File.createTempFile("punchmega_zip_", ".tmp", context.cacheDir)
+        try {
+            val key = MegaCrypto.unpack(MegaCrypto.decode(item.nodeKey))
+            var url = api.cdn(item.nodeId, folder)
+            if (item.size == 0L) return item.index to temp
+            var counted = 0L
+            TransferRetry.execute(
+                operation = {
+                    RandomAccessFile(temp, "rw").use { target ->
+                        target.setLength(0)
+                        MegaStreamDownloader().download(url, target.channel, 0, item.size, key) { offset ->
+                            val change = offset - counted
+                            counted = offset
+                            onProgress(change)
+                        }
+                    }
+                    Unit
+                },
+                onRetry = {
+                    awaitNetwork()
+                    url = api.cdn(item.nodeId, folder, forceRefresh = true)
+                }
+            )
+            return item.index to temp
+        } catch (error: Throwable) { temp.delete(); throw error }
+    }
+
+    private suspend fun appendLarge(
+        writer: ResumableStoredZip64Writer,
+        item: ArchiveItem,
+        folder: String?,
+        activeBytes: AtomicLong,
+        onProgress: (Long) -> Unit
+    ): ZipCommittedEntry {
+        var url = api.cdn(item.nodeId, folder)
+        var attemptedBytes = 0L
+        return TransferRetry.execute(
+            operation = {
+                val request = Request.Builder().url(url).header("Accept-Encoding", "identity").build()
+                MegaHttp.client.newCall(request).execute().use { response ->
+                    if (response.code == 509 || response.code == 429) throw QuotaExceededException()
+                    if (response.code == 403 || response.code == 410) throw java.io.IOException("Mega CDN URL expired (${response.code})")
+                    if (!response.isSuccessful) throw java.io.IOException("CDN HTTP ${response.code}")
+                    val body = response.body ?: throw java.io.IOException("Empty download")
+                    val cipher = MegaCrypto.ctr(MegaCrypto.unpack(MegaCrypto.decode(item.nodeKey)), 0)
+                    CipherInputStream(body.byteStream(), cipher).use { input ->
+                        writer.append(item.index, item.path, input, item.size) { count ->
+                            attemptedBytes += count
+                            activeBytes.addAndGet(count)
+                            onProgress(activeBytes.get())
+                        }
                     }
                 }
-                after = page.last().index
+            },
+            onRetry = {
+                activeBytes.addAndGet(-attemptedBytes)
+                attemptedBytes = 0
+                onProgress(activeBytes.get().coerceAtLeast(0))
+                awaitNetwork()
+                url = api.cdn(item.nodeId, folder, forceRefresh = true)
             }
-        }
+        )
     }
 }

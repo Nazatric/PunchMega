@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.punchmega.core.mega.*
 import com.punchmega.data.*
 import com.punchmega.download.DownloadService
+import com.punchmega.download.ZipArchiveName
 import com.punchmega.diagnostics.DebugLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearDone() { viewModelScope.launch(Dispatchers.IO + handler) { dao.clearDone(); page.value = 0 } }
     val recent = dao.recent().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val _tree = MutableStateFlow<MegaTree?>(null); val tree = _tree.asStateFlow()
+    private val _browserFolder = MutableStateFlow<String?>(null); val browserFolder = _browserFolder.asStateFlow()
+    fun setBrowserFolder(id: String?) { _browserFolder.value = id }
     private val _loading = MutableStateFlow(false); val loading = _loading.asStateFlow()
     private val _phase = MutableStateFlow(""); val phase = _phase.asStateFlow()
     private val _error = MutableStateFlow<String?>(null); val error = _error.asStateFlow()
@@ -43,9 +46,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _loading.value = true; _error.value = null; _phase.value = "Connecting to Mega..."
             try {
                 withContext(Dispatchers.IO) { DebugLogger.event("Link parsed type=${if (link.isFolder) "folder" else "file"} id=${link.id} keyBytes=${runCatching { MegaCrypto.decode(link.key).size }.getOrDefault(-1)}") }
-                _tree.value = MegaTreeResolver(MegaApi(phase = { _phase.value = it }), phase = { _phase.value = it }).resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
+                _tree.value = MegaTreeResolver(MegaApi(phase = { _phase.value = it }), phase = { _phase.value = it }).resolve(link)
+                if (_tree.value?.node(_browserFolder.value) == null) _browserFolder.value = _tree.value?.rootId
+                withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
             catch (e: CancellationException) { throw e }
-            catch (e: Throwable) { DebugLogger.event("Browse failed: ${e.javaClass.simpleName}: ${e.message}"); _tree.value = null; _error.value = e.message ?: "Could not open link" }
+            catch (e: Throwable) { DebugLogger.event("Browse failed: ${e.javaClass.simpleName}: ${e.message}"); _tree.value = null; _browserFolder.value = null; _error.value = e.message ?: "Could not open link" }
             finally { _loading.value = false }
         }
     }
@@ -94,9 +99,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 while (!names.add(path)) { path = directory + SavePathSanitizer.component("${base.take(60)}_${suffix++}") }
                 ArchiveItem(0, index, file.id, file.rawKey!!, path, file.size)
             }
-            val rootName = SavePathSanitizer.rootName(if (tree.link.isFolder) root?.name else null, tree.link.original)
-            val zipBase = buildString { rootName.codePoints().limit(76).forEach { appendCodePoint(it) } }
-            val name = zipBase + ".zip"
+            val selectedFolderName = ids.singleOrNull()?.let { tree.node(it)?.takeIf(MegaNode::folder)?.name }
+            val name = ZipArchiveName.forSelection(selectedFolderName, if (tree.link.isFolder) root?.name else null, tree.link.original)
+                .let { value -> buildString { value.codePoints().limit(80).forEach { appendCodePoint(it) } } }
             val selectionDigest = java.security.MessageDigest.getInstance("SHA-256").apply {
                 readable.map { it.id }.sorted().forEach { update(it.toByteArray(Charsets.UTF_8)); update(0) }
             }.digest().joinToString("") { "%02x".format(it) }

@@ -10,4 +10,4 @@ Debug logging is opt-in. When enabled, logs are saved under `Downloads/PunchMega
 
 The MEGA brand vector is derived from the Simple Icons MEGA icon (https://github.com/simple-icons/simple-icons).
 
-ZIP mode stages up to four small files in the app cache and streams larger files into an uncompressed ZIP. Resuming a paused or interrupted ZIP restarts the archive to avoid publishing an invalid partial central directory; normal file downloads retain their per-segment resume state.
+ZIP mode stages up to four small files in the app cache and streams larger files into an uncompressed ZIP. ZIP entries are committed individually to Room after their local record and data descriptor are durably written. Resuming truncates only an uncommitted tail, retains packed entries, and rewrites the ZIP64 central directory at completion; normal file downloads retain their per-segment resume state.

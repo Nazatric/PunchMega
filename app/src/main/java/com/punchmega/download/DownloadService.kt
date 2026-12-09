@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -18,6 +22,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.jsonPrimitive
@@ -39,6 +45,8 @@ class DownloadService : Service() {
     private val dao by lazy { QueueDatabase.get(this).queue() }
     private val store by lazy { DownloadStore(this) }
     private lateinit var wakeLock: PowerManager.WakeLock
+    private lateinit var wifiLock: WifiManager.WifiLock
+    private var keepWakeLock = true
     private lateinit var cacheCleanup: Deferred<Unit>
     override fun onCreate() {
         super.onCreate()
@@ -46,12 +54,14 @@ class DownloadService : Service() {
         cacheCleanup = scope.async { cacheDir.listFiles()?.filter { it.name.startsWith("punchmega_zip_") && it.name.endsWith(".tmp") }?.forEach { it.delete() }; Unit }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
-        wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PunchMega:downloads")
+        wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PunchMega:DownloadWakeLock")
+        val wifi = getSystemService(WIFI_SERVICE) as WifiManager
+        val wifiMode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        wifiLock = wifi.createWifiLock(wifiMode, "PunchMega:DownloadWifiLock")
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = notification("Preparing downloads", 0, 0, -1, 0.0)
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(1, notification)
-        if (!wakeLock.isHeld) wakeLock.acquire()
         DebugLogger.event("Download service action=${intent?.action ?: "start"}")
         val id = intent?.getLongExtra("id", -1) ?: -1
         synchronized(lock) { activeCommands++; latestStartId = startId }
@@ -62,7 +72,10 @@ class DownloadService : Service() {
                     val job = synchronized(lock) { jobs[id] }; job?.cancelAndJoin()
                     dao.get(id)?.let { entry ->
                         if (entry.status == "COMPLETED" || (entry.status == "PUBLISHING" && intent.action == "pause")) return@let
-                        if (intent.action == "cancel") { entry.uri?.let { store.delete(Uri.parse(it)) }; dao.deleteSegments(id) }
+                        if (intent.action == "cancel") {
+                            entry.uri?.let { store.delete(Uri.parse(it)) }; dao.deleteSegments(id)
+                            dao.clearZipEntries(id); dao.clearArchiveItems(id)
+                        }
                         val updated = entry.copy(status = if (intent.action == "cancel") "CANCELLED" else "PAUSED", uri = if (intent.action == "cancel") null else entry.uri, speed = 0.0)
                         dao.update(updated)
                         if (intent.action == "pause") showRecovery(updated) else getSystemService(NotificationManager::class.java).cancel((id + 100).toInt())
@@ -82,11 +95,13 @@ class DownloadService : Service() {
                                 after = entry.id
                                 try {
                                     entry.uri?.let { store.delete(Uri.parse(it)) }; dao.deleteSegments(entry.id)
+                                    dao.clearZipEntries(entry.id); dao.clearArchiveItems(entry.id)
                                     dao.update(entry.copy(status = "CANCELLED", uri = null, speed = 0.0))
                                 } catch (e: Exception) { dao.update(entry.copy(status = "PAUSED", error = e.message ?: "Could not cancel")) }
                             }
                         }
                     }
+                    updateLocks(false)
                 }
                 "resume_all", "retry_failed" -> {
                     transportPaused = false; transportFailures.set(0)
@@ -112,10 +127,12 @@ class DownloadService : Service() {
             val settings = SettingsRepository(this).data.first()
             val files = if (settings.concurrency == 0) Runtime.getRuntime().availableProcessors().coerceIn(1, 4) else settings.concurrency.coerceIn(1, 4)
             threadsPerFile = if (settings.threads == 0) Runtime.getRuntime().availableProcessors().coerceIn(4, 12) else settings.threads
+            keepWakeLock = settings.keepWakeLock
             slots = Semaphore(files); configured = true
         }
-        if (transportPaused) return
+        if (transportPaused) { updateLocks(false); return }
         val pending = dao.pending().filter { synchronized(lock) { !jobs.containsKey(it.id) } }
+        updateLocks(pending.isNotEmpty() || synchronized(lock) { jobs.isNotEmpty() })
         val prefetch = pending.mapNotNull { entry ->
             val link = MegaUrlParser.parse(entry.link)
             if (entry.saveMode == "file" && link?.isFolder == true) link.id to entry.nodeId else null
@@ -152,7 +169,34 @@ class DownloadService : Service() {
     }
     private fun stopIfIdle() {
         val id = synchronized(lock) { if (jobs.isEmpty() && activeCommands == 0) latestStartId else null }
-        if (id != null) stopSelfResult(id)
+        if (id != null) { updateLocks(false); stopSelfResult(id) }
+    }
+    private fun updateLocks(active: Boolean) {
+        val hold = active && keepWakeLock
+        if (hold) {
+            if (!wakeLock.isHeld) wakeLock.acquire()
+            if (!wifiLock.isHeld) wifiLock.acquire()
+        } else {
+            if (::wakeLock.isInitialized && wakeLock.isHeld) wakeLock.release()
+            if (::wifiLock.isInitialized && wifiLock.isHeld) wifiLock.release()
+        }
+    }
+    private suspend fun awaitNetwork() {
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        fun online() = manager.activeNetwork?.let { manager.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) } == true
+        if (online()) return
+        suspendCancellableCoroutine<Unit> { continuation ->
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (continuation.isActive) continuation.resume(Unit)
+                    runCatching { manager.unregisterNetworkCallback(this) }
+                }
+            }
+            try {
+                manager.registerDefaultNetworkCallback(callback)
+                continuation.invokeOnCancellation { runCatching { manager.unregisterNetworkCallback(callback) } }
+            } catch (error: Exception) { if (continuation.isActive) continuation.resume(Unit) }
+        }
     }
     private suspend fun transfer(id: Long) {
         var entry = dao.get(id) ?: return
@@ -168,20 +212,18 @@ class DownloadService : Service() {
                 entry = entry.copy(uri = it.toString()); dao.update(entry); DebugLogger.event("Created pending MediaStore uri=$it")
             }
             if (entry.saveMode == "zip") {
-                // A ZIP central directory cannot be resumed in place safely; resume restarts the pending archive.
-                entry = entry.copy(downloaded = 0, packedFiles = 0, speed = 0.0); dao.update(entry)
+                // The ZIP writer truncates only an uncommitted tail and resumes after the last Room commit.
                 val descriptor = contentResolver.openFileDescriptor(uri, "rw") ?: error("Cannot open pending archive")
                 android.os.ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { stream ->
-                    stream.channel.truncate(0); stream.channel.position(0)
                     val samples = java.util.ArrayDeque<Pair<Long, Long>>(); var lastPersist = 0L
-                    ZipDownloadWorker(this, dao, api).write(entry, stream) { done, packed ->
+                    ZipDownloadWorker(this, dao, api, ::awaitNetwork).write(entry, stream.channel) { done, packed ->
                         val now = android.os.SystemClock.elapsedRealtime(); samples.addLast(now to done)
                         while (samples.size > 1 && now - samples.first().first > 2000) samples.removeFirst()
                         val first = samples.first(); val speed = if (now > first.first) (done - first.second).coerceAtLeast(0) * 1000.0 / (now - first.first) else 0.0
                         entry = entry.copy(downloaded = done, packedFiles = packed, speed = speed)
                         if (lastPersist == 0L || now - lastPersist >= 250 || packed == entry.totalFiles) {
                             dao.update(entry); lastPersist = now
-                            getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, done, entry.total, entry.id, speed))
+                            getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, done, entry.total, entry.id, speed, "$packed/${entry.totalFiles} files packed"))
                         }
                     }
                 }
@@ -205,7 +247,9 @@ class DownloadService : Service() {
                                 catch (e: java.io.IOException) { throw RangeUnsupportedException() }
                                 catch (e: UnsupportedOperationException) { throw RangeUnsupportedException() }
                             }
-                            SegmentedDownloader().download(url, channel, entry.total, key, segments.map { SegmentRange(it.index, it.start, it.end, it.offset) }) { index, offset ->
+                            var transferUrl = url
+                            TransferRetry.execute(
+                                operation = { SegmentedDownloader().download(transferUrl, channel, entry.total, key, segments.map { SegmentRange(it.index, it.start, it.end, it.offset) }) { index, offset ->
                                 updateLock.withLock {
                                     val previous = segments.first { it.index == index }
                                     segments = segments.map { if (it.index == index) it.copy(offset = offset) else it }
@@ -221,7 +265,10 @@ class DownloadService : Service() {
                                         getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, done, entry.total, id, speed))
                                     }
                                 }
-                            }
+                            } },
+                                onRetry = { awaitNetwork(); transferUrl = api.cdn(entry.nodeId, if (link.isFolder) link.id else null, forceRefresh = true) },
+                                shouldRetry = { it !is RangeUnsupportedException }
+                            )
                         } catch (e: RangeUnsupportedException) {
                             DebugLogger.event("Download $id: range unsupported, restarting sequentially")
                             segmented = false
@@ -237,7 +284,9 @@ class DownloadService : Service() {
                     if (!segmented) {
                         val samples = java.util.ArrayDeque<Pair<Long, Long>>()
                         var lastPersist = 0L
-                        MegaStreamDownloader().download(url, channel, entry.downloaded, entry.total, key) { offset ->
+                        var transferUrl = url
+                        TransferRetry.execute(
+                            operation = { MegaStreamDownloader().download(transferUrl, channel, entry.downloaded, entry.total, key) { offset ->
                             val now = android.os.SystemClock.elapsedRealtime()
                             samples.addLast(now to offset)
                             while (samples.size > 1 && now - samples.first().first > 2000) samples.removeFirst()
@@ -248,7 +297,9 @@ class DownloadService : Service() {
                                 dao.update(entry); lastPersist = now
                                 getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, offset, entry.total, entry.id, speed))
                             }
-                        }
+                        } },
+                            onRetry = { awaitNetwork(); transferUrl = api.cdn(entry.nodeId, if (link.isFolder) link.id else null, forceRefresh = true) }
+                        )
                     }
                 } }
 
@@ -313,16 +364,21 @@ class DownloadService : Service() {
             .setAutoCancel(true).build()
         getSystemService(NotificationManager::class.java).notify((entry.id + 100).toInt(), notification)
     }
-    private fun notification(name: String, done: Long, total: Long, id: Long, speed: Double): Notification {
+    private fun notification(name: String, done: Long, total: Long, id: Long, speed: Double, detail: String? = null): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val eta = if (speed > 0 && total > done) DownloadText.eta(((total - done) / speed).toLong()) else null
+        val body = if (total > 0) buildString {
+            append("${(done.toDouble() * 100 / total).toInt()}% · ${"%.2f".format(speed / 1048576)} MB/s")
+            eta?.let { append(" · "); append(it) }
+            detail?.let { append(" · "); append(it) }
+        } else detail ?: "Preparing"
         val builder = NotificationCompat.Builder(this, "downloads").setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(name).setContentText(if (total > 0) "${(done.toDouble() * 100 / total).toInt()}% · ${"%.2f".format(speed / 1048576)} MB/s" else "Preparing")
-            .setContentIntent(open).setOngoing(true)
+            .setContentTitle(name).setContentText(body).setContentIntent(open).setOngoing(true)
             .setProgress(100, if (total > 0) (done.toDouble() * 100 / total).toInt() else 0, total <= 0)
         if (id >= 0) {
             fun actionIntent(action: String, request: Int): PendingIntent = PendingIntent.getService(this, request, Intent(this, DownloadService::class.java).setAction(action).putExtra("id", id), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             builder.addAction(android.R.drawable.ic_media_pause, "Pause", actionIntent("pause", (id * 2).toInt()))
-            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", actionIntent("cancel", (id * 2 + 1).toInt()))
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", actionIntent("cancel", (id * 2 + 1).toInt()))
         }
         return builder.build()
     }
