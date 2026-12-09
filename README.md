@@ -35,13 +35,9 @@ It is not affiliated with or endorsed by MEGA.
 
 ### Install the app
 
-The project publishes APKs as GitHub Actions artifacts rather than as GitHub Releases:
+For a ready-to-install build, open [Releases](https://github.com/Nazatric/PunchMega/releases/latest) and download an APK. The **universal** APK is the simplest choice for most devices; `arm64` and `arm32` are available for devices with a known ABI. For a development build, use the **debug APK** from a successful [Android build run](https://github.com/Nazatric/PunchMega/actions/workflows/android-build.yml).
 
-1. Open [Android build runs](https://github.com/Nazatric/PunchMega/actions/workflows/android-build.yml) and choose a successful run.
-2. Download the **debug APK** for testing, or the release APK artifact provided by that run.
-3. Install the APK on an Android device running Android 10 (API 29) or newer. Android may ask you to allow installation from the app you used to open the APK.
-
-Release builds are signed only when the repository's signing secrets are configured; otherwise the workflow uploads unsigned release APKs.
+Install on Android 10 (API 29) or newer. Android may ask you to allow installation from the app you used to open the APK. Release APKs are signed when the repository's signing secrets are configured; otherwise they are unsigned.
 
 ### Start a download
 

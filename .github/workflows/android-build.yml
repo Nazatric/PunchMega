@@ -1,13 +1,31 @@
 name: Android build
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the verified release APKs as a GitHub Release
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
   issues: write
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.app_version.outputs.version_name }}
+      signed: ${{ steps.signing.outputs.signed }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read app version
+        id: app_version
+        shell: bash
+        run: |
+          VERSION_NAME=$(awk -F '"' '/versionName = / {print $2; exit}' app/build.gradle.kts)
+          test -n "$VERSION_NAME"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -97,6 +115,13 @@ jobs:
           name: PunchMega-unsigned-release-apks
           path: app/build/outputs/apk/release/PunchMega-v*-release.apk
           if-no-files-found: error
+      - name: Stage release APKs for publishing
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        uses: actions/upload-artifact@v4
+        with:
+          name: PunchMega-release-apks
+          path: app/build/outputs/apk/release/PunchMega-v*-release.apk
+          if-no-files-found: error
       - name: Remove release keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release-keystore.jks"
@@ -122,3 +147,48 @@ jobs:
             echo '```'
           } > /tmp/ci_comment.md
           gh issue comment "$ISSUE_NUM" --body-file /tmp/ci_comment.md
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PunchMega-release-apks
+          path: release-apks
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$VERSION_NAME"
+          TAG="v$VERSION_NAME"
+          if [ "$SIGNED" = true ]; then
+            SIGNING_NOTE='These APKs are signed.'
+          else
+            SIGNING_NOTE='These APKs are unsigned. Android may require a compatible signed build to install over an existing app.'
+          fi
+          cat > /tmp/release-notes.md <<EOF
+          # PunchMega $VERSION_NAME
+
+          Browse public MEGA links, select files or folders, and download them to Android. ZIP downloads use resumable ZIP64 archives.
+
+          $SIGNING_NOTE
+
+          ### Choose an APK
+          - **universal**: easiest choice; supports both included ARM ABIs.
+          - **arm64**: for 64-bit ARM devices.
+          - **arm32**: for 32-bit ARM devices.
+
+          Built and verified by [GitHub Actions](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
+          EOF
+          gh release create "$TAG" release-apks/PunchMega-v*-release.apk \
+            --target "$GITHUB_SHA" \
+            --title "PunchMega $VERSION_NAME" \
+            --notes-file /tmp/release-notes.md
