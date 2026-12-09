@@ -11,10 +11,10 @@ import kotlinx.serialization.json.*
 data class MegaNode(val id: String, val parent: String?, val folder: Boolean, val name: String, val size: Long, val rawKey: String?)
 @Immutable
 data class MegaTree(val link: MegaLink, val nodes: List<MegaNode>, val rootId: String) {
-    fun children(id: String) = nodes.filter { it.parent == id }
+    private val byParent = nodes.groupBy { it.parent }
+    private val byId = nodes.associateBy { it.id }
+    fun children(id: String) = byParent[id].orEmpty()
     fun filesBelow(id: String): List<MegaNode> {
-        val byParent = nodes.groupBy { it.parent }
-        val byId = nodes.associateBy { it.id }
         val result = mutableListOf<MegaNode>()
         val visited = mutableSetOf<String>()
         val pending = java.util.ArrayDeque<String>()
@@ -46,7 +46,7 @@ class MegaTreeResolver(private val api: MegaApi = MegaApi()) {
         fun decodeFolder(link: MegaLink, response: JsonArray, log: (String) -> Unit = {}): MegaTree {
             val shared = MegaCrypto.decode(link.key)
             require(shared.size == 16) { "Invalid folder key" }
-            val nodes = response.mapNotNull { item ->
+            val decodedNodes = response.mapNotNull { item ->
                 runCatching {
                     val obj = item.jsonObject
                     val type = obj["t"]?.jsonPrimitive?.int ?: error("Missing node type")
@@ -70,6 +70,8 @@ class MegaTreeResolver(private val api: MegaApi = MegaApi()) {
                         decoded?.first?.let { java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it) })
                 }.onFailure { log("Skipping malformed folder node: ${it.javaClass.simpleName}") }.getOrNull()
             }
+            val nodes = decodedNodes.distinctBy { it.id }
+            if (nodes.size != decodedNodes.size) log("Ignored duplicate node handles")
             val ids = nodes.map { it.id }.toHashSet()
             val roots = nodes.filter { it.folder && (it.parent.isNullOrEmpty() || it.parent !in ids) }
             val folderIds = response.mapNotNull { item -> runCatching { item.jsonObject.takeIf { it["t"]?.jsonPrimitive?.int == 1 }?.get("h")?.jsonPrimitive?.content }.getOrNull() }.toSet()
