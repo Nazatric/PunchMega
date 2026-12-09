@@ -214,7 +214,7 @@ class MainActivity : ComponentActivity() {
     val systemDark = isSystemInDarkTheme()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineMedium); Text("Theme")
-        ConnectedChoices(listOf("System", "Light", "Dark"), settings.theme) { mode -> scope.launch { vm.settings.setTheme(mode) } }
+        ThemeChoices(settings.theme) { mode -> scope.launch { vm.settings.setTheme(mode) } }
         AnimatedVisibility(visible = settings.theme == "Dark" || (settings.theme == "System" && systemDark)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text("OLED pure black", Modifier.weight(1f)); Switch(settings.oled, { scope.launch { vm.settings.setOled(it) } }) }
         }
@@ -252,6 +252,21 @@ private fun formatSize(bytes: Long): String = when { bytes >= 1_073_741_824 -> "
                 options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                 else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
             }) { Text(option, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun ThemeChoices(selected: String, onSelect: (String) -> Unit) {
+    val modes = listOf("System", "Light", "Dark")
+    val icons = listOf(Icons.Default.SettingsBrightness, Icons.Default.LightMode, Icons.Default.DarkMode)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+        modes.forEachIndexed { i, mode ->
+            ToggleButton(checked = mode == selected, onCheckedChange = { onSelect(mode) }, shapes = when (i) {
+                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }) { Icon(icons[i], null); Spacer(Modifier.width(4.dp)); Text(mode, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
         }
     }
 }

@@ -168,10 +168,14 @@ class DownloadService : Service() {
                         }
                     }
                     if (!segmented) {
-                        var lastTime = android.os.SystemClock.elapsedRealtime(); var lastBytes = entry.downloaded; var speed = 0.0; var lastPersist = 0L
+                        val samples = java.util.ArrayDeque<Pair<Long, Long>>()
+                        var lastPersist = 0L
                         MegaStreamDownloader().download(url, channel, entry.downloaded, entry.total, key) { offset ->
                             val now = android.os.SystemClock.elapsedRealtime()
-                            if (now - lastTime >= 1000) { speed = (offset - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime); lastTime = now; lastBytes = offset }
+                            samples.addLast(now to offset)
+                            while (samples.size > 1 && now - samples.first().first > 2000) samples.removeFirst()
+                            val first = samples.first()
+                            val speed = if (now > first.first) (offset - first.second).coerceAtLeast(0) * 1000.0 / (now - first.first) else 0.0
                             entry = entry.copy(downloaded = offset, speed = speed)
                             if (lastPersist == 0L || now - lastPersist >= 250 || offset == entry.total) {
                                 dao.update(entry); lastPersist = now

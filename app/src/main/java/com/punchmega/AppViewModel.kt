@@ -42,6 +42,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun enqueue(ids: Set<String>) {
         val tree = _tree.value ?: return
         val files = ids.flatMap { tree.filesBelow(it) }.distinctBy { it.id }
+        val unreadable = files.count { it.rawKey == null }
+        if (unreadable > 0) _error.value = "$unreadable file(s) could not be decrypted and will not be downloaded."
+        if (files.none { it.rawKey != null }) { if (unreadable == 0) _error.value = "No files to download."; return }
         viewModelScope.launch(Dispatchers.IO + handler) {
             val root = tree.nodes.firstOrNull { it.parent == null || tree.nodes.none { n -> n.id == it.parent } }
             for (file in files) {
