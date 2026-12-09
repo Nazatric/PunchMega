@@ -29,10 +29,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun load(text: String) {
         DebugLogger.event("Link input length=${text.length}")
         val link = MegaUrlParser.parse(text) ?: run { DebugLogger.event("Link parsing failed"); _error.value = "Enter a valid public Mega link"; return }
-        DebugLogger.event("Link parsed type=${if (link.isFolder) "folder" else "file"} id=${link.id} keyBytes=${runCatching { MegaCrypto.decode(link.key).size }.getOrDefault(-1)}")
         viewModelScope.launch(handler) {
             _loading.value = true; _error.value = null
-            try { _tree.value = MegaTreeResolver().resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
+            try {
+                withContext(Dispatchers.IO) { DebugLogger.event("Link parsed type=${if (link.isFolder) "folder" else "file"} id=${link.id} keyBytes=${runCatching { MegaCrypto.decode(link.key).size }.getOrDefault(-1)}") }
+                _tree.value = MegaTreeResolver().resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
             catch (e: CancellationException) { throw e }
             catch (e: Throwable) { DebugLogger.event("Browse failed: ${e.javaClass.simpleName}"); _tree.value = null; _error.value = e.message ?: "Could not open link" }
             finally { _loading.value = false }

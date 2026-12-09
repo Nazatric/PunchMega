@@ -111,7 +111,10 @@ class MainActivity : ComponentActivity() {
     var clipboardLink by remember { mutableStateOf<String?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, clipboard) {
-        fun detect() { val value = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString(); clipboardLink = value?.takeIf { MegaUrlParser.parse(it) != null } }
+        fun detect() {
+            val value = runCatching { clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull()
+            clipboardLink = value?.takeIf { MegaUrlParser.parse(it) != null }
+        }
         val listener = ClipboardManager.OnPrimaryClipChangedListener { detect() }
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) detect() }
         clipboard.addPrimaryClipChangedListener(listener); lifecycle.addObserver(observer); if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) detect()
@@ -127,7 +130,7 @@ class MainActivity : ComponentActivity() {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(painterResource(R.drawable.ic_mega_brand), "MEGA", Modifier.padding(top = 18.dp))
             OutlinedTextField(text, { text = it }, Modifier.weight(1f), label = { Text("Public Mega link") }, singleLine = true)
-            IconButton(onClick = { text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty() }) { Icon(Icons.Default.ContentPaste, "Paste") }
+            IconButton(onClick = { text = runCatching { clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull().orEmpty() }) { Icon(Icons.Default.ContentPaste, "Paste") }
         }
         Button(onClick = { vm.load(text) }, enabled = !loading, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text("Open link") }
         clipboardLink?.let { clip -> AssistChip(onClick = { text = clip }, label = { Text("Mega link in clipboard") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }) }
