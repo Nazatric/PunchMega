@@ -111,8 +111,13 @@ jobs:
           fi
           {
             echo '### Run ${{ github.run_id }} (`${{ github.sha }}`)'
+            echo '#### Compiler and test diagnostics'
             echo '```text'
-            tail -n 180 ci-build.log 2>/dev/null || echo 'No ci-build.log captured.'
+            grep -E '(^e: |^.*\\.kt:[0-9]+:[0-9]+: error:|^.*\\.kt:[0-9]+: error:|^.* error:|FAILED|failed)' ci-build.log 2>/dev/null | tail -n 100 || true
+            echo '```'
+            echo '#### Log tail'
+            echo '```text'
+            tail -n 100 ci-build.log 2>/dev/null || echo 'No ci-build.log captured.'
             echo '```'
           } > /tmp/ci_comment.md
           gh issue comment "$ISSUE_NUM" --body-file /tmp/ci_comment.md
