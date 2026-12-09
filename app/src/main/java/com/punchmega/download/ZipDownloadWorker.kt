@@ -22,11 +22,12 @@ class ZipDownloadWorker(
     suspend fun write(entry: DownloadEntry, channel: FileChannel, progress: suspend (Long, Int) -> Unit) = withContext(Dispatchers.IO) {
         val link = MegaUrlParser.parse(entry.link) ?: error("Invalid archive link")
         val folder = if (link.isFolder) link.id else null
+        val reportProgress = SerializedProgressReporter(progress)
         val committedRows = dao.zipEntries(entry.id)
         val committed = committedRows.map { ZipCommittedEntry(it.index, it.path, it.crc32, it.size, it.localHeaderOffset, it.nextWriteOffset) }
         var committedBytes = committed.sumOf { it.size }
         val activeBytes = AtomicLong(0L)
-        progress(committedBytes, committed.size)
+        reportProgress.report(committedBytes, committed.size)
         val packedIndexes = committed.mapTo(hashSetOf()) { it.index }
         val all = mutableListOf<ArchiveItem>()
         var after = -1
@@ -47,7 +48,7 @@ class ZipDownloadWorker(
                     small.map { item -> async(Dispatchers.IO) {
                         downloadSmall(item, folder) { change ->
                             activeBytes.addAndGet(change)
-                            progress(committedBytes + activeBytes.get().coerceAtLeast(0), packedIndexes.size)
+                            reportProgress.report(committedBytes + activeBytes.get().coerceAtLeast(0), packedIndexes.size)
                         }
                     } }.awaitAll().associateBy { it.first }
                 }
@@ -61,7 +62,7 @@ class ZipDownloadWorker(
                             }
                         } else {
                             appendLarge(writer, item, folder, activeBytes) { active ->
-                                progress(committedBytes + activeBytes.get().coerceAtLeast(0), packedIndexes.size)
+                                reportProgress.report(committedBytes + activeBytes.get().coerceAtLeast(0), packedIndexes.size)
                             }
                         }
                         channel.force(true)
@@ -70,7 +71,7 @@ class ZipDownloadWorker(
                         committedBytes += item.size
                         activeBytes.addAndGet(-item.size)
                         packedIndexes.add(item.index)
-                        progress(committedBytes, packedIndexes.size)
+                        reportProgress.report(committedBytes, packedIndexes.size)
                     }
                 } finally {
                     staged.values.forEach { it.second.delete() }
