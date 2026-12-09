@@ -9,6 +9,8 @@ import com.punchmega.core.mega.*
 import com.punchmega.data.*
 import com.punchmega.download.DownloadService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,19 +24,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _tree = MutableStateFlow<MegaTree?>(null); val tree = _tree.asStateFlow()
     private val _loading = MutableStateFlow(false); val loading = _loading.asStateFlow()
     private val _error = MutableStateFlow<String?>(null); val error = _error.asStateFlow()
+    private val handler = CoroutineExceptionHandler { _, error -> _error.value = error.message ?: "Unexpected error" }
     fun load(text: String) {
         val link = MegaUrlParser.parse(text) ?: run { _error.value = "Enter a valid public Mega link"; return }
-        viewModelScope.launch {
+        viewModelScope.launch(handler) {
             _loading.value = true; _error.value = null
             try { _tree.value = MegaTreeResolver().resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
-            catch (e: Exception) { _error.value = e.message ?: "Could not open link" }
+            catch (e: CancellationException) { throw e }
+            catch (e: Throwable) { _tree.value = null; _error.value = e.message ?: "Could not open link" }
             finally { _loading.value = false }
         }
     }
     fun enqueue(ids: Set<String>) {
         val tree = _tree.value ?: return
         val files = ids.flatMap { tree.filesBelow(it) }.distinctBy { it.id }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + handler) {
             val root = tree.nodes.firstOrNull { it.parent == null || tree.nodes.none { n -> n.id == it.parent } }
             for (file in files) {
                 val key = file.rawKey ?: continue

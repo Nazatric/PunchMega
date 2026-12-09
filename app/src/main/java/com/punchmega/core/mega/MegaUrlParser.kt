@@ -8,11 +8,49 @@ data class MegaLink(val id: String, val key: String, val isFolder: Boolean, val 
 
 object MegaUrlParser {
     private val token = Regex("[A-Za-z0-9_-]+")
+    private val hostStart = Regex("(?i)(?<![A-Za-z0-9_.-])(?:https?://)?mega\\.(?:nz|co\\.nz)(?=/)")
+    private fun whitespace(c: Char) = c.isWhitespace() || Character.isSpaceChar(c) || c == '\u200b' || c == '\ufeff'
     fun parse(input: String): MegaLink? {
-        val clean = input.filterNot { it.isWhitespace() }
-        val url = if (clean.startsWith("http://") || clean.startsWith("https://")) clean else "https://$clean"
+        val start = hostStart.find(input)?.range?.first ?: return null
+        val candidate = input.substring(start)
+        // Once a full public key has been read, whitespace before chat prose is a delimiter.
+        // Whitespace inside the key is ignored, including zero-width spaces.
+        val hash = candidate.indexOf('#')
+        if (hash < 0) return null
+        val folder = candidate.substring(0, hash).contains("/folder/", ignoreCase = true) || candidate.substring(hash + 1).trimStart().startsWith("F!")
+        val expected = if (folder) 22 else 43
+        val prefix = candidate.substring(0, hash + 1).filterNot(::whitespace)
+        val fragment = candidate.substring(hash + 1)
+        val legacyMarker = when { fragment.startsWith("F!") -> "F!"; fragment.startsWith("!") -> "!"; else -> "" }
+        var keyStart = 0
+        if (legacyMarker.isNotEmpty()) {
+            val secondBang = fragment.indexOf('!', legacyMarker.length)
+            if (secondBang < 0) return null
+            keyStart = secondBang + 1
+        }
+        val head = fragment.take(keyStart).filterNot(::whitespace)
+        val out = StringBuilder(); var count = 0; var index = keyStart
+        while (index < fragment.length) {
+            val c = fragment[index]
+            if (whitespace(c)) {
+                if (count >= expected) {
+                    val rest = fragment.substring(index).trimStart { whitespace(it) }
+                    if (!rest.startsWith('/')) break
+                }
+                index++; continue
+            }
+            if (c == '/') break
+            if (!(c.isLetterOrDigit() && c.code < 128) && c != '_' && c != '-') break
+            out.append(c); count++; index++
+        }
+        if (out.isEmpty()) return null
+        val tail = if (index < fragment.length && fragment[index] == '/') {
+            fragment.substring(index).takeWhile { !whitespace(it) }.trimEnd('.', ',', ')', ']', '>')
+        } else ""
+        val clean = prefix + head + out + tail
+        val url = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
         val uri = try { URI(url) } catch (_: Exception) { return null }
-        if (uri.scheme !in listOf("http", "https") || uri.host?.lowercase() !in listOf("mega.nz", "mega.co.nz")) return null
+        if (uri.scheme?.lowercase() !in listOf("http", "https") || uri.host?.lowercase() !in listOf("mega.nz", "mega.co.nz")) return null
         val frag = uri.rawFragment ?: return null
         val legacy = Regex("^(F)?!([A-Za-z0-9_-]+)!([A-Za-z0-9_-]+)$").matchEntire(frag)
         if (legacy != null) return MegaLink(legacy.groupValues[2], legacy.groupValues[3], legacy.groupValues[1] == "F", original = clean)

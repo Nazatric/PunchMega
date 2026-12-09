@@ -13,14 +13,18 @@ data class MegaTree(val link: MegaLink, val nodes: List<MegaNode>, val rootId: S
     fun children(id: String) = nodes.filter { it.parent == id }
     fun filesBelow(id: String): List<MegaNode> {
         val byParent = nodes.groupBy { it.parent }
+        val byId = nodes.associateBy { it.id }
         val result = mutableListOf<MegaNode>()
         val visited = mutableSetOf<String>()
-        fun visit(nodeId: String) {
-            if (!visited.add(nodeId)) return
-            val node = nodes.firstOrNull { it.id == nodeId } ?: return
-            if (!node.folder) result.add(node) else byParent[nodeId].orEmpty().forEach { visit(it.id) }
+        val pending = java.util.ArrayDeque<String>()
+        pending.add(id)
+        while (pending.isNotEmpty()) {
+            val nodeId = pending.removeLast()
+            if (!visited.add(nodeId)) continue
+            val node = byId[nodeId] ?: continue
+            if (!node.folder) result.add(node)
+            else byParent[nodeId].orEmpty().asReversed().forEach { pending.add(it.id) }
         }
-        visit(id)
         return result
     }
 }
@@ -34,31 +38,44 @@ class MegaTreeResolver(private val api: MegaApi = MegaApi()) {
             val size = metadata.getValue("s").jsonPrimitive.long
             MegaTree(link, listOf(MegaNode(link.id, null, false, name, size, link.key)), link.id)
         } else {
+            decodeFolder(link, api.folder(link.id))
+        }
+    }
+    companion object {
+        fun decodeFolder(link: MegaLink, response: JsonArray, log: (String) -> Unit = {}): MegaTree {
             val shared = MegaCrypto.decode(link.key)
             require(shared.size == 16) { "Invalid folder key" }
-            val nodes = api.folder(link.id).mapNotNull { item ->
-                val obj = item.jsonObject
-                val type = obj["t"]?.jsonPrimitive?.int ?: return@mapNotNull null
-                if (type !in 0..2) return@mapNotNull null
-                val id = obj.getValue("h").jsonPrimitive.content
-                val folder = type != 0
-                val attr = obj["a"]?.jsonPrimitive?.content
-                val candidates = obj["k"]?.jsonPrimitive?.content?.split('/')?.mapNotNull { it.substringAfter(':', "").takeIf(String::isNotEmpty) }.orEmpty()
-                val decoded = candidates.firstNotNullOfOrNull { encoded ->
-                    runCatching {
-                        val key = MegaCrypto.decryptNodeKey(MegaCrypto.decode(encoded), shared)
-                        val name = if (attr == null) "" else MegaCrypto.attributeName(attr, if (folder) key else MegaCrypto.unpack(key).aesKey)
-                        key to name
-                    }.getOrNull()
-                }
-                // The root node may omit attributes; children must not silently acquire bogus names.
-                if (decoded == null && attr != null) error("Unable to decrypt node attributes")
-                MegaNode(id, obj["p"]?.jsonPrimitive?.content, folder, decoded?.second.orEmpty(), obj["s"]?.jsonPrimitive?.longOrNull ?: 0, decoded?.first?.let { java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it) })
+            val nodes = response.mapNotNull { item ->
+                runCatching {
+                    val obj = item.jsonObject
+                    val type = obj["t"]?.jsonPrimitive?.int ?: error("Missing node type")
+                    if (type !in 0..2) return@runCatching null
+                    val id = obj.getValue("h").jsonPrimitive.content
+                    val folder = type != 0
+                    val attr = obj["a"]?.jsonPrimitive?.content
+                    val candidates = obj["k"]?.jsonPrimitive?.content?.split('/')?.mapNotNull { it.substringAfter(':', "").takeIf(String::isNotEmpty) }.orEmpty()
+                    val decoded = candidates.firstNotNullOfOrNull { encoded ->
+                        runCatching {
+                            val key = MegaCrypto.decryptNodeKey(MegaCrypto.decode(encoded), shared)
+                            require(key.size == if (folder) 16 else 32) { "Wrong node key length" }
+                            val name = if (attr == null) "" else MegaCrypto.attributeName(attr, if (folder) key else MegaCrypto.unpack(key).aesKey)
+                            key to name
+                        }.getOrNull()
+                    }
+                    if (decoded == null && attr != null) log("Unable to decrypt attributes for node $id")
+                    MegaNode(id, obj["p"]?.jsonPrimitive?.content, folder,
+                        if (decoded == null && attr != null) "Unreadable item" else decoded?.second.orEmpty(),
+                        obj["s"]?.jsonPrimitive?.longOrNull ?: 0,
+                        decoded?.first?.let { java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it) })
+                }.onFailure { log("Skipping malformed folder node: ${it.javaClass.simpleName}") }.getOrNull()
             }
-            val root = nodes.firstOrNull { n -> n.parent == null || nodes.none { it.id == n.parent } } ?: error("Folder root missing")
+            val ids = nodes.map { it.id }.toHashSet()
+            val roots = nodes.filter { it.folder && (it.parent.isNullOrEmpty() || it.parent !in ids) }
+            val root = roots.firstOrNull { it.id == link.id } ?: roots.firstOrNull() ?: error("Folder root missing")
             val target = link.targetId ?: root.id
             require(nodes.any { it.id == target && (link.targetIsFolder == null || it.folder == link.targetIsFolder) }) { "Linked node not found" }
-            MegaTree(link, nodes, target)
+            log("Decoded ${nodes.size} nodes; root ${root.id}")
+            return MegaTree(link, nodes, target)
         }
     }
 }

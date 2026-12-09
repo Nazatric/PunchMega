@@ -128,7 +128,7 @@ class MainActivity : ComponentActivity() {
         Button(onClick = { vm.load(text) }, enabled = !loading, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text("Open link") }
         clipboardLink?.let { clip -> AssistChip(onClick = { text = clip }, label = { Text("Mega link in clipboard") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }) }
         if (loading) { Row { ContainedLoadingIndicator(); Text("Decrypting folder tree...", Modifier.padding(12.dp)) } }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { message -> Row { Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error); TextButton(onClick = { vm.load(text) }) { Text("Retry") } } }
         if (tree == null) {
             Text("Recent links", style = MaterialTheme.typography.titleMedium)
             LazyColumn { items(recent, key = { it.link }) { item -> Text(item.link, Modifier.fillMaxWidth().clickable { text = item.link; vm.load(text) }.padding(vertical = 12.dp), maxLines = 2) } }
