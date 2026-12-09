@@ -60,7 +60,7 @@ class DownloadService : Service() {
         val toStart = mutableListOf<Job>()
         synchronized(lock) {
             for (entry in pending) {
-                if (jobs[entry.id]?.isActive != true) {
+                if (!jobs.containsKey(entry.id)) {
                     val job = scope.launch(start = CoroutineStart.LAZY) {
                         try { slots.withPermit { transfer(entry.id) } } finally {
                             synchronized(lock) { jobs.remove(entry.id) }

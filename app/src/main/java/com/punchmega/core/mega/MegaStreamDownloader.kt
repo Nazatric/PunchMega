@@ -27,7 +27,7 @@ class MegaStreamDownloader(private val client: OkHttpClient = OkHttpClient()) {
                 if (match.groupValues[1].toLong() != offset || match.groupValues[3].toLong() != totalBytes) throw java.io.IOException("Incorrect Content-Range")
             }
             val input = response.body?.byteStream() ?: throw java.io.IOException("Empty CDN response")
-            destination.truncate(offset); destination.position(offset); onProgress(offset)
+            onProgress(offset); destination.truncate(offset); destination.position(offset)
             val cipher = MegaCrypto.ctr(key, offset); val buffer = ByteArray(64 * 1024); var position = offset
             while (true) {
                 currentCoroutineContext().ensureActive()
