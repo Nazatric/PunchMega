@@ -110,6 +110,8 @@ abstract class QueueDatabase : RoomDatabase() {
                     if (segmentBackup) db.execSQL("DROP TABLE pm_segments_backup")
                     if (archiveBackup) db.execSQL("DROP TABLE pm_archive_backup")
                 } }, object : Migration(6, 7) { override fun migrate(db: SupportSQLiteDatabase) {
+                    val columns = QueueMigrationCompatibility.columns(db, "downloads")
+                    if (QueueMigrationCompatibility.requiresDownloadTableRebuild(columns)) QueueMigrationCompatibility.rebuildDownloads(db)
                     db.execSQL("CREATE TABLE IF NOT EXISTS zip_entries (downloadId INTEGER NOT NULL, `index` INTEGER NOT NULL, path TEXT NOT NULL, crc32 INTEGER NOT NULL, size INTEGER NOT NULL, localHeaderOffset INTEGER NOT NULL, nextWriteOffset INTEGER NOT NULL, PRIMARY KEY(downloadId, `index`), FOREIGN KEY(downloadId) REFERENCES downloads(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
                 } }).fallbackToDestructiveMigration(dropAllTables = true).fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true).build().also { instance = it }
         }
@@ -118,6 +120,42 @@ abstract class QueueDatabase : RoomDatabase() {
 
 /** Pure compatibility rules kept separate so legacy Room schemas can be regression-tested without a device. */
 internal object QueueMigrationCompatibility {
+    private val expectedDownloadColumns = setOf("id", "link", "nodeId", "nodeKey", "name", "relativePath", "total", "downloaded", "sourceId", "saveMode", "packedFiles", "totalFiles", "uri", "speed", "status", "error")
+
+    fun requiresDownloadTableRebuild(columns: Set<String>): Boolean = columns != expectedDownloadColumns
+
+    /** Normalizes pre-release v6 queue shapes while retaining queue rows and all child checkpoint records. */
+    fun rebuildDownloads(db: SupportSQLiteDatabase) {
+        val columns = columns(db, "downloads")
+        val segmentBackup = backupTable(db, "download_segments", "pm_segments_v6_backup")
+        val archiveBackup = backupTable(db, "archive_items", "pm_archive_v6_backup")
+        val zipBackup = backupTable(db, "zip_entries", "pm_zip_v6_backup")
+        if (segmentBackup) db.execSQL("DROP TABLE download_segments")
+        if (archiveBackup) db.execSQL("DROP TABLE archive_items")
+        if (zipBackup) db.execSQL("DROP TABLE zip_entries")
+
+        db.execSQL("CREATE TABLE downloads_new (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, link TEXT NOT NULL, nodeId TEXT NOT NULL, nodeKey TEXT NOT NULL, name TEXT NOT NULL, relativePath TEXT NOT NULL, total INTEGER NOT NULL, downloaded INTEGER NOT NULL, sourceId TEXT NOT NULL DEFAULT '', saveMode TEXT NOT NULL DEFAULT 'file', packedFiles INTEGER NOT NULL DEFAULT 0, totalFiles INTEGER NOT NULL DEFAULT 0, uri TEXT, speed REAL NOT NULL DEFAULT 0.0, status TEXT NOT NULL, error TEXT)")
+        fun column(name: String, fallback: String): String = if (name in columns) name else fallback
+        val source = sourceExpression(columns)
+        val mode = modeExpression(columns)
+        val packed = column("packedFiles", "0")
+        val totalFiles = column("totalFiles", "0")
+        val speed = column("speed", "0.0")
+        val uri = column("uri", "NULL")
+        val error = column("error", "NULL")
+        val status = column("status", "'QUEUED'")
+        db.execSQL("INSERT INTO downloads_new (id,link,nodeId,nodeKey,name,relativePath,total,downloaded,sourceId,saveMode,packedFiles,totalFiles,uri,speed,status,error) SELECT id,link,nodeId,nodeKey,name,relativePath,total,downloaded,$source,$mode,$packed,$totalFiles,$uri,$speed,$status,$error FROM downloads")
+        db.execSQL("DROP TABLE downloads")
+        db.execSQL("ALTER TABLE downloads_new RENAME TO downloads")
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS download_segments (downloadId INTEGER NOT NULL, `index` INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, offset INTEGER NOT NULL, PRIMARY KEY(downloadId, `index`), FOREIGN KEY(downloadId) REFERENCES downloads(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS archive_items (downloadId INTEGER NOT NULL, `index` INTEGER NOT NULL, nodeId TEXT NOT NULL, nodeKey TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(downloadId, `index`), FOREIGN KEY(downloadId) REFERENCES downloads(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS zip_entries (downloadId INTEGER NOT NULL, `index` INTEGER NOT NULL, path TEXT NOT NULL, crc32 INTEGER NOT NULL, size INTEGER NOT NULL, localHeaderOffset INTEGER NOT NULL, nextWriteOffset INTEGER NOT NULL, PRIMARY KEY(downloadId, `index`), FOREIGN KEY(downloadId) REFERENCES downloads(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+        if (segmentBackup) { db.execSQL("INSERT INTO download_segments SELECT * FROM pm_segments_v6_backup"); db.execSQL("DROP TABLE pm_segments_v6_backup") }
+        if (archiveBackup) { db.execSQL("INSERT INTO archive_items SELECT * FROM pm_archive_v6_backup"); db.execSQL("DROP TABLE pm_archive_v6_backup") }
+        if (zipBackup) { db.execSQL("INSERT INTO zip_entries SELECT * FROM pm_zip_v6_backup"); db.execSQL("DROP TABLE pm_zip_v6_backup") }
+    }
+
     fun columns(db: SupportSQLiteDatabase, table: String): Set<String> {
         val result = linkedSetOf<String>()
         db.query("PRAGMA table_info(`$table`)").use { cursor ->
