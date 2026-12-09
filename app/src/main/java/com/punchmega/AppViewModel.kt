@@ -74,6 +74,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (count > 0) startService(null, -1) else _error.value = "These files are already in the queue."
         }
     }
+    fun enqueueZip(ids: Set<String>) {
+        val tree = _tree.value ?: return
+        viewModelScope.launch(Dispatchers.IO + handler) {
+            val files = ids.flatMap { tree.filesBelow(it) }.distinctBy { it.id }
+            val readable = files.filter { it.rawKey != null }
+            if (readable.size != files.size) _error.value = "Some files could not be decrypted and will not be included."
+            if (readable.isEmpty()) { _error.value = "No readable files to archive."; return@launch }
+            val byId = tree.nodes.associateBy { it.id }
+            val root = tree.nodes.firstOrNull { it.folder && (it.parent == null || it.parent !in byId) }
+            val names = mutableSetOf<String>()
+            val items = readable.mapIndexed { index, file ->
+                val parts = mutableListOf<String>(); var parent = byId[file.parent]; val seen = mutableSetOf<String>()
+                while (parent != null && parent.id != root?.id && seen.add(parent.id)) {
+                    parts.add(SavePathSanitizer.component(parent.name)); parent = byId[parent.parent]
+                }
+                val directory = parts.asReversed().joinToString("/").let { if (it.isEmpty()) "" else "$it/" }
+                val base = SavePathSanitizer.component(file.name)
+                var path = directory + base; var suffix = 2
+                while (!names.add(path)) { path = directory + SavePathSanitizer.component("${base.take(60)}_${suffix++}") }
+                ArchiveItem(0, index, file.id, file.rawKey!!, path, file.size)
+            }
+            val rootName = SavePathSanitizer.rootName(if (tree.link.isFolder) root?.name else null, tree.link.original)
+            val zipBase = buildString { rootName.codePoints().limit(59).forEach { appendCodePoint(it) } }
+            val name = zipBase + ".zip"
+            val queue = DownloadEntry(link = tree.link.original, nodeId = tree.rootId, nodeKey = "", name = name, relativePath = "Download/PunchMega/", total = readable.sumOf { it.size }, sourceId = tree.link.id, saveMode = "zip", totalFiles = readable.size)
+            if (dao.insertArchive(queue, items) != 0L) startService(null, -1) else _error.value = "This archive is already in the queue."
+        }
+    }
     fun action(action: String, id: Long) {
         try { startService(action, id) } catch (e: Exception) { _error.value = e.message ?: "Could not start download service" }
     }

@@ -9,3 +9,5 @@ Debug logging is opt-in. When enabled, logs are saved under `Downloads/PunchMega
 **Limitations:** Live MEGA transfers, MediaStore behavior, layout at large font scales and performance have not been verified on physical devices. Downloads do not currently verify MEGA's file MAC; do not rely on downloaded data for integrity-sensitive use.
 
 The MEGA brand vector is derived from the Simple Icons MEGA icon (https://github.com/simple-icons/simple-icons).
+
+ZIP mode stages up to four small files in the app cache and streams larger files into an uncompressed ZIP. Resuming a paused or interrupted ZIP restarts the archive to avoid publishing an invalid partial central directory; normal file downloads retain their per-segment resume state.

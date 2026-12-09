@@ -101,14 +101,16 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Explore(vm: AppViewModel, incoming: String) {
     val tree by vm.tree.collectAsStateWithLifecycle(); val loading by vm.loading.collectAsStateWithLifecycle(); val phase by vm.phase.collectAsStateWithLifecycle(); val error by vm.error.collectAsStateWithLifecycle(); val recent by vm.recent.collectAsStateWithLifecycle()
     val context = LocalContext.current; val clipboard = remember { context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
+    val preferences by vm.prefs.collectAsStateWithLifecycle()
     var pendingSelection by remember { mutableStateOf<Set<String>?>(null) }
+    var pendingZip by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        pendingSelection?.let { ids -> vm.enqueue(ids) }; pendingSelection = null
+        pendingSelection?.let { ids -> if (pendingZip) vm.enqueueZip(ids) else vm.enqueue(ids) }; pendingSelection = null
     }
-    fun enqueue(ids: Set<String>) {
+    fun enqueue(ids: Set<String>, zip: Boolean = false) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            pendingSelection = ids; notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else vm.enqueue(ids)
+            pendingSelection = ids; pendingZip = zip; notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (zip) vm.enqueueZip(ids) else vm.enqueue(ids)
     }
     var clipboardLink by remember { mutableStateOf<String?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -173,15 +175,30 @@ class MainActivity : ComponentActivity() {
                 items(filtered.distinctBy { it.id }, key = { "node_${if (it.folder) "folder" else "file"}_${it.id}" }) { item ->
                     ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(if (item.folder) "${t.children(item.id).size} items · ${formatSize(t.recursiveSize(item.id))}" else formatSize(item.size), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { Icon(if (item.folder) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
-                        trailingContent = { Row { Checkbox(item.id in selected, { selected = if (it) selected + item.id else selected - item.id }); IconButton(onClick = { enqueue(setOf(item.id)) }) { Icon(Icons.Default.Download, "Download") } } },
+                        trailingContent = { Row {
+                            Checkbox(item.id in selected, { selected = if (it) selected + item.id else selected - item.id })
+                            if (item.folder) {
+                                var folderMenu by remember(item.id) { mutableStateOf(false) }
+                                Box {
+                                    IconButton(onClick = { folderMenu = true }) { Icon(Icons.Default.MoreVert, "Folder actions") }
+                                    DropdownMenu(expanded = folderMenu, onDismissRequest = { folderMenu = false }) {
+                                        DropdownMenuItem(text = { Text("Download folder") }, onClick = { folderMenu = false; enqueue(setOf(item.id)) })
+                                        DropdownMenuItem(text = { Text("Download folder as ZIP") }, onClick = { folderMenu = false; enqueue(setOf(item.id), true) })
+                                    }
+                                }
+                            } else IconButton(onClick = { enqueue(setOf(item.id)) }) { Icon(Icons.Default.Download, "Download") }
+                        } },
                         modifier = Modifier.clickable(enabled = item.folder) { current = item.id })
                 }
             }
             Text("${t.fileCount(t.rootId)} files · ${formatSize(t.recursiveSize(t.rootId))}", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             Box {
-                SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected) }) { Text(if (selected.isEmpty()) "Download All" else "Download (${selected.size})", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
+                SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected, preferences.zipDefault && t.link.isFolder) }) { Text(if (selected.isEmpty()) "Download All" else "Download (${selected.size})", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Download Current Folder" else "Download All") }, onClick = { enqueue(setOf(if (selected.isEmpty()) current ?: t.rootId else t.rootId)); menu = false })
+                    DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Download All as ZIP (Fast)" else "Download Selected as ZIP") }, onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected, true); menu = false })
+                    DropdownMenuItem(text = { Text("Download Folder as ZIP") }, onClick = { enqueue(setOf(current ?: t.rootId), true); menu = false })
+                    DropdownMenuItem(text = { Text("Invert Selection") }, onClick = { selected = visible.map { it.id }.toSet() - selected; menu = false })
                     DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Select All in Folder" else "Clear Selection") }, onClick = { selected = if (selected.isEmpty()) visible.map { it.id }.toSet() else emptySet(); menu = false })
                 }
             }
@@ -226,6 +243,8 @@ class MainActivity : ComponentActivity() {
         items(entries.distinctBy { it.id }, key = { "download_${it.id}" }) { entry ->
             Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { Column(Modifier.padding(16.dp)) {
                 Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Text("${entry.status} · ${formatSize(entry.downloaded)} / ${formatSize(entry.total)}")
+                if (entry.saveMode == "zip") Text("${entry.packedFiles} / ${entry.totalFiles} files packed", maxLines = 1, softWrap = false)
+                if (entry.saveMode == "zip" && entry.status in listOf("PAUSED", "QUOTA")) Text("Resuming restarts this archive.", style = MaterialTheme.typography.bodySmall)
                 if (entry.status == "ACTIVE" && entry.speed > 0) Text("${"%.2f".format(entry.speed / 1048576)} MB/s · ${((entry.total - entry.downloaded) / entry.speed).toLong()}s remaining")
                 if (entry.status == "ACTIVE") LinearWavyProgressIndicator(progress = { if (entry.total > 0) (entry.downloaded.toFloat() / entry.total).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth())
                 Text(entry.relativePath + entry.name, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -255,6 +274,8 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text("OLED pure black", Modifier.weight(1f)); Switch(settings.oled, { scope.launch { vm.settings.setOled(it) } }) }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text("Dynamic color", Modifier.weight(1f)); Switch(settings.dynamic, { scope.launch { vm.settings.setDynamic(it) } }) }
+        Text("Default download mode")
+        ConnectedChoices(listOf("Files", "ZIP"), if (settings.zipDefault) "ZIP" else "Files") { value -> scope.launch { vm.settings.setZipDefault(value == "ZIP") } }
         Text("Concurrent files")
         ConnectedChoices(listOf("1", "2", "3", "4", "Auto"), if (settings.concurrency == 0) "Auto" else settings.concurrency.toString()) { value -> scope.launch { vm.settings.setConcurrency(if (value == "Auto") 0 else value.toInt()) } }
         Text("Threads per file")

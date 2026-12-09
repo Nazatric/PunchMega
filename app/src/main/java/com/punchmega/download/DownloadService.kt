@@ -114,7 +114,7 @@ class DownloadService : Service() {
         val pending = dao.pending().filter { synchronized(lock) { !jobs.containsKey(it.id) } }
         val prefetch = pending.mapNotNull { entry ->
             val link = MegaUrlParser.parse(entry.link)
-            if (link?.isFolder == true) link.id to entry.nodeId else null
+            if (entry.saveMode == "file" && link?.isFolder == true) link.id to entry.nodeId else null
         }.groupBy({ it.first }, { it.second }).filterValues { it.size > 1 }.mapValues { (folder, handles) ->
             scope.async {
                 try { api.prefetch(folder, handles) }
@@ -129,7 +129,7 @@ class DownloadService : Service() {
                     val job = scope.launch(start = CoroutineStart.LAZY) {
                         try { slots.withPermit {
                             val link = MegaUrlParser.parse(entry.link)
-                            if (link?.isFolder == true) prefetch[link.id]?.await()
+                            if (entry.saveMode == "file" && link?.isFolder == true) prefetch[link.id]?.await()
                             transfer(entry.id)
                         } } finally {
                             synchronized(lock) { jobs.remove(entry.id); activeCommands++ }
@@ -159,11 +159,29 @@ class DownloadService : Service() {
             }
             entry = entry.copy(status = "ACTIVE", error = null); dao.update(entry)
             val link = MegaUrlParser.parse(entry.link) ?: error("Invalid saved link")
-            val url = if (entry.total > 0) api.cdn(entry.nodeId, if (link.isFolder) link.id else null) else null
+            val url = if (entry.saveMode == "file" && entry.total > 0) api.cdn(entry.nodeId, if (link.isFolder) link.id else null) else null
             val uri = entry.uri?.let(Uri::parse) ?: store.create(entry.name, entry.relativePath).also {
                 entry = entry.copy(uri = it.toString()); dao.update(entry); DebugLogger.event("Created pending MediaStore uri=$it")
             }
-            if (url != null) {
+            if (entry.saveMode == "zip") {
+                // A ZIP central directory cannot be resumed in place safely; resume restarts the pending archive.
+                entry = entry.copy(downloaded = 0, packedFiles = 0, speed = 0.0); dao.update(entry)
+                val descriptor = contentResolver.openFileDescriptor(uri, "rw") ?: error("Cannot open pending archive")
+                android.os.ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { stream ->
+                    stream.channel.truncate(0); stream.channel.position(0)
+                    val samples = java.util.ArrayDeque<Pair<Long, Long>>(); var lastPersist = 0L
+                    ZipDownloadWorker(this, dao, api).write(entry, stream) { done, packed ->
+                        val now = android.os.SystemClock.elapsedRealtime(); samples.addLast(now to done)
+                        while (samples.size > 1 && now - samples.first().first > 2000) samples.removeFirst()
+                        val first = samples.first(); val speed = if (now > first.first) (done - first.second).coerceAtLeast(0) * 1000.0 / (now - first.first) else 0.0
+                        entry = entry.copy(downloaded = done, packedFiles = packed, speed = speed)
+                        if (lastPersist == 0L || now - lastPersist >= 250 || packed == entry.totalFiles) {
+                            dao.update(entry); lastPersist = now
+                            getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, done, entry.total, entry.id, speed))
+                        }
+                    }
+                }
+            } else if (url != null) {
                 val key = MegaCrypto.unpack(MegaCrypto.decode(entry.nodeKey))
                 val pfd = contentResolver.openFileDescriptor(uri, "rw") ?: error("Cannot open pending download")
                 android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { stream -> stream.channel.use { channel ->
