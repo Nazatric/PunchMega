@@ -22,6 +22,9 @@ class MegaCryptoTest {
         val key = MegaCrypto.unpack(ByteArray(32) { it.toByte() }); val plain = ByteArray(257) { (it * 7).toByte() }
         val encrypted = MegaCrypto.ctr(key, 0).doFinal(plain); val k = 73; val aligned = k - k % 16
         val resumed = MegaCrypto.ctr(key, aligned.toLong()).doFinal(encrypted.copyOfRange(aligned, encrypted.size))
-        assertArrayEquals(plain, plain.copyOfRange(0, aligned) + resumed)
+        val full = MegaCrypto.ctr(key, 0).doFinal(encrypted)
+        val firstPass = MegaCrypto.ctr(key, 0).doFinal(encrypted.copyOfRange(0, k))
+        assertArrayEquals(plain, full)
+        assertArrayEquals(full, firstPass.copyOfRange(0, aligned) + resumed)
     }
 }

@@ -1,6 +1,5 @@
 package com.punchmega
 
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -25,6 +24,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.punchmega.core.mega.*
@@ -62,6 +64,15 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Explore(vm: AppViewModel, incoming: String) {
     val tree by vm.tree.collectAsStateWithLifecycle(); val loading by vm.loading.collectAsStateWithLifecycle(); val error by vm.error.collectAsStateWithLifecycle(); val recent by vm.recent.collectAsStateWithLifecycle()
     val context = LocalContext.current; val clipboard = remember { context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
+    var clipboardLink by remember { mutableStateOf<String?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, clipboard) {
+        fun detect() { val value = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString(); clipboardLink = value?.takeIf { MegaUrlParser.parse(it) != null } }
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { detect() }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) detect() }
+        clipboard.addPrimaryClipChangedListener(listener); lifecycle.addObserver(observer)
+        onDispose { clipboard.removePrimaryClipChangedListener(listener); lifecycle.removeObserver(observer) }
+    }
     var text by remember { mutableStateOf(incoming) }; LaunchedEffect(incoming) { if (incoming.isNotBlank()) text = incoming }
     var current by remember(tree) { mutableStateOf(tree?.rootId) }
     var selected by remember(tree) { mutableStateOf(emptySet<String>()) }
@@ -75,6 +86,7 @@ class MainActivity : ComponentActivity() {
             IconButton(onClick = { text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty() }) { Icon(Icons.Default.ContentPaste, "Paste") }
         }
         Button(onClick = { vm.load(text) }, enabled = !loading, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text("Open link") }
+        clipboardLink?.let { clip -> AssistChip(onClick = { text = clip }, label = { Text("Mega link in clipboard") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }) }
         if (loading) { Row { ContainedLoadingIndicator(); Text("Decrypting folder tree...", Modifier.padding(12.dp)) } }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (tree == null) {
@@ -86,7 +98,7 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = { current = t.rootId }) { Text("Root") }
             if (current != t.rootId) TextButton(onClick = { current = node?.parent ?: t.rootId }) { Text("Up: ${node?.name}") }
             OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf("Name", "Size", "Type").forEach { label -> FilterChip(selected = sort == label, onClick = { sort = label }, label = { Text(label) }) } }
+            ConnectedChoices(listOf("Name", "Size", "Type"), sort) { sort = it }
             LazyColumn(Modifier.weight(1f)) {
                 items(filtered, key = { it.id }) { item ->
                     val files = if (item.folder) t.filesBelow(item.id) else listOf(item)
@@ -116,6 +128,7 @@ class MainActivity : ComponentActivity() {
         items(entries, key = { it.id }) { entry ->
             Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { Column(Modifier.padding(16.dp)) {
                 Text(entry.name, style = MaterialTheme.typography.titleMedium); Text("${entry.status} · ${formatSize(entry.downloaded)} / ${formatSize(entry.total)}")
+                if (entry.status == "ACTIVE" && entry.speed > 0) Text("${"%.2f".format(entry.speed / 1048576)} MB/s · ${((entry.total - entry.downloaded) / entry.speed).toLong()}s remaining")
                 if (entry.status == "ACTIVE") LinearWavyProgressIndicator(progress = { if (entry.total > 0) (entry.downloaded.toFloat() / entry.total).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth())
                 Text(entry.relativePath + entry.name, style = MaterialTheme.typography.bodySmall)
                 entry.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -128,6 +141,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun SettingsScreen(vm: AppViewModel) {
     val settings by vm.prefs.collectAsStateWithLifecycle(); val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -136,8 +150,21 @@ class MainActivity : ComponentActivity() {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("OLED pure black"); Switch(settings.oled, { scope.launch { vm.settings.setOled(it) } }) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("Dynamic color"); Switch(settings.dynamic, { scope.launch { vm.settings.setDynamic(it) } }) }
         Text("Concurrent downloads")
-        Row { (1..3).forEach { n -> FilterChip(selected = settings.concurrency == n, onClick = { scope.launch { vm.settings.setConcurrency(n) } }, label = { Text("$n") }, modifier = Modifier.padding(end = 4.dp)) } }
+        ConnectedChoices(listOf("1", "2", "3"), settings.concurrency.toString()) { value -> scope.launch { vm.settings.setConcurrency(value.toInt()) } }
         Text("Save location: Downloads/PunchMega/<Folder or Link>")
     }
 }
 private fun formatSize(bytes: Long): String = when { bytes >= 1_073_741_824 -> "%.2f GB".format(bytes / 1_073_741_824.0); bytes >= 1_048_576 -> "%.2f MB".format(bytes / 1_048_576.0); bytes >= 1024 -> "%.1f KB".format(bytes / 1024.0); else -> "$bytes B" }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable private fun ConnectedChoices(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+        options.forEachIndexed { i, option ->
+            ToggleButton(checked = selected == option, onCheckedChange = { onSelect(option) }, shapes = when (i) {
+                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }) { Text(option) }
+        }
+    }
+}

@@ -35,9 +35,9 @@ class DownloadService : Service() {
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PunchMega:downloads")
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = notification("Preparing downloads", 0, 0)
+        val notification = notification("Preparing downloads", 0, 0, -1, 0.0)
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(1, notification)
-        if (!wakeLock.isHeld) wakeLock.acquire(10 * 60 * 1000L)
+        if (!wakeLock.isHeld) wakeLock.acquire()
         val id = intent?.getLongExtra("id", -1) ?: -1
         scope.launch {
             when (intent?.action) {
@@ -52,7 +52,7 @@ class DownloadService : Service() {
             }
             schedule()
         }
-        return START_NOT_STICKY
+        return START_REDELIVER_INTENT
     }
     private suspend fun schedule() {
         if (!configured) { slots = Semaphore(SettingsRepository(this).data.first().concurrency.coerceIn(1, 3)); configured = true }
@@ -62,7 +62,7 @@ class DownloadService : Service() {
                     val job = scope.launch(start = CoroutineStart.LAZY) {
                         try { slots.withPermit { transfer(entry.id) } } finally {
                             synchronized(lock) { jobs.remove(entry.id) }
-                            if (synchronized(lock) { jobs.isEmpty() }) stopSelf()
+                            if (currentCoroutineContext().isActive && synchronized(lock) { jobs.isEmpty() }) stopSelf()
                         }
                     }
                     jobs[entry.id] = job
@@ -84,10 +84,15 @@ class DownloadService : Service() {
                 val url = MegaApi().file(entry.nodeId, if (link.isFolder) link.id else null).getValue("g").jsonPrimitive.content
                 val key = MegaCrypto.unpack(MegaCrypto.decode(entry.nodeKey))
                 val pfd = contentResolver.openFileDescriptor(uri, "rw") ?: error("Cannot open pending download")
-                pfd.use { descriptor -> FileOutputStream(descriptor.fileDescriptor).channel.use { channel ->
+                var lastTime = android.os.SystemClock.elapsedRealtime()
+                var lastBytes = entry.downloaded
+                var speed = 0.0
+                android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { stream -> stream.channel.use { channel ->
                     MegaStreamDownloader().download(url, channel, entry.downloaded, entry.total, key) { offset ->
-                        entry = entry.copy(downloaded = offset); dao.update(entry)
-                        getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, offset, entry.total))
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastTime >= 1000) { speed = (offset - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime); lastTime = now; lastBytes = offset }
+                        entry = entry.copy(downloaded = offset, speed = speed); dao.update(entry)
+                        getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, offset, entry.total, entry.id, speed))
                     }
                 } }
             }
@@ -95,11 +100,18 @@ class DownloadService : Service() {
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { dao.update(entry.copy(status = if (e is QuotaExceededException) "QUOTA" else "PAUSED", error = e.message ?: "Download failed")) }
     }
-    private fun notification(name: String, done: Long, total: Long): Notification {
+    private fun notification(name: String, done: Long, total: Long, id: Long, speed: Double): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return NotificationCompat.Builder(this, "downloads").setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("PunchMega").setContentText(name).setContentIntent(open).setOngoing(true)
-            .setProgress(100, if (total > 0) (done * 100 / total).toInt() else 0, total <= 0).build()
+        val builder = NotificationCompat.Builder(this, "downloads").setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(name).setContentText(if (total > 0) "${(done.toDouble() * 100 / total).toInt()}% · ${"%.2f".format(speed / 1048576)} MB/s" else "Preparing")
+            .setContentIntent(open).setOngoing(true)
+            .setProgress(100, if (total > 0) (done.toDouble() * 100 / total).toInt() else 0, total <= 0)
+        if (id >= 0) {
+            fun actionIntent(action: String, request: Int): PendingIntent = PendingIntent.getService(this, request, Intent(this, DownloadService::class.java).setAction(action).putExtra("id", id), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            builder.addAction(android.R.drawable.ic_media_pause, "Pause", actionIntent("pause", (id * 2).toInt()))
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", actionIntent("cancel", (id * 2 + 1).toInt()))
+        }
+        return builder.build()
     }
     override fun onDestroy() { scope.cancel(); if (::wakeLock.isInitialized && wakeLock.isHeld) wakeLock.release(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
