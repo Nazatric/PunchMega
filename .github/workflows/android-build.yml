@@ -23,7 +23,7 @@ jobs:
         id: app_version
         shell: bash
         run: |
-          VERSION_NAME=$(awk -F '"' '/versionName = / {print $2; exit}' app/build.gradle.kts)
+          VERSION_NAME=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -n 1 | cut -d '"' -f2)
           test -n "$VERSION_NAME"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
