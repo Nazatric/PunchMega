@@ -1,0 +1,213 @@
+name: Android build
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the verified release APKs as a GitHub Release
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+  issues: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.app_version.outputs.version_name }}
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read app version
+        id: app_version
+        shell: bash
+        run: |
+          VERSION_NAME=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -n 1 | cut -d '"' -f2)
+          test -n "$VERSION_NAME"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Android SDK
+        shell: bash
+        run: |
+          set -o pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$SDKMANAGER" --licenses > /dev/null 2>&1
+          "$SDKMANAGER" --install 'platform-tools' 'platforms;android-37.1' 'build-tools;36.0.0' 2>&1 | tee -a ci-build.log
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run unit tests
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee -a ci-build.log
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee -a ci-build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PunchMega-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Prepare release signing
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo 'Keystore configured, but a required signing secret is missing.' | tee -a ci-build.log
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo 'signed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'signed=false' >> "$GITHUB_OUTPUT"
+            echo 'Release APKs are unsigned; configure the four signing secrets to enable signing.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build release APKs
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease --stacktrace 2>&1 | tee -a ci-build.log
+      - name: Verify release APKs
+        shell: bash
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -n 1)
+          declare -A version_codes
+          for abi in arm32 arm64 universal; do
+            matches=(app/build/outputs/apk/release/PunchMega-v*-$abi-release.apk)
+            if [ "${#matches[@]}" -ne 1 ] || [ ! -s "${matches[0]}" ]; then
+              echo "Missing $abi release APK" | tee -a ci-build.log; exit 1
+            fi
+            if [ "$SIGNED" = true ]; then "$APKSIGNER" verify --verbose "${matches[0]}" 2>&1 | tee -a ci-build.log; fi
+            version_codes[$abi]=$($AAPT dump badging "${matches[0]}" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
+            test -n "${version_codes[$abi]}"
+          done
+          test "${version_codes[arm32]}" -eq "$((version_codes[universal] + 1))"
+          test "${version_codes[arm64]}" -eq "$((version_codes[universal] + 2))"
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.signed == 'true'
+        with:
+          name: PunchMega-signed-release-apks
+          path: app/build/outputs/apk/release/PunchMega-v*-release.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.signed == 'false'
+        with:
+          name: PunchMega-unsigned-release-apks
+          path: app/build/outputs/apk/release/PunchMega-v*-release.apk
+          if-no-files-found: error
+      - name: Stage release APKs for publishing
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        uses: actions/upload-artifact@v4
+        with:
+          name: PunchMega-release-apks
+          path: app/build/outputs/apk/release/PunchMega-v*-release.apk
+          if-no-files-found: error
+      - name: Remove release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-keystore.jks"
+      - name: Publish failure log to GitHub Issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ISSUE_NUM=$(gh issue list --search 'CI Failure Logs in:title' --state open --json number --jq '.[0].number // empty')
+          if [ -z "$ISSUE_NUM" ]; then
+            ISSUE_NUM=$(gh issue create --title 'CI Failure Logs' --body 'Automated CI failure logs for build debugging.' | grep -oE '[0-9]+$')
+          fi
+          {
+            echo '### Run ${{ github.run_id }} (`${{ github.sha }}`)'
+            echo '#### Compiler and test diagnostics'
+            echo '```text'
+            grep -E '(^e: |kt:[0-9]+(:[0-9]+)?: (error|warning):|^.* error:|FAILED|failed)' ci-build.log 2>/dev/null | tail -n 100 || true
+            grep -h -A 8 '<failure' app/build/test-results/testDebugUnitTest/TEST-*.xml 2>/dev/null | tail -n 100 || true
+            echo '```'
+            echo '#### Log tail'
+            echo '```text'
+            tail -n 100 ci-build.log 2>/dev/null || echo 'No ci-build.log captured.'
+            echo '```'
+          } > /tmp/ci_comment.md
+          gh issue comment "$ISSUE_NUM" --body-file /tmp/ci_comment.md
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PunchMega-release-apks
+          path: release-apks
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$VERSION_NAME"
+          TAG="v$VERSION_NAME"
+          if [ "$SIGNED" = true ]; then
+            SIGNING_NOTE='These APKs are signed.'
+          else
+            SIGNING_NOTE='These APKs are unsigned. Android may require a compatible signed build to install over an existing app.'
+          fi
+          cat > /tmp/release-notes.md <<EOF
+          # PunchMega $VERSION_NAME
+
+          Browse public MEGA links, select files or folders, and download them to Android. ZIP downloads use resumable ZIP64 archives.
+
+          $SIGNING_NOTE
+
+          ### Choose an APK
+          - **universal**: easiest choice; supports both included ARM ABIs.
+          - **arm64**: for 64-bit ARM devices.
+          - **arm32**: for 32-bit ARM devices.
+
+          Built and verified by [GitHub Actions](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
+          EOF
+          set +e
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-apks/PunchMega-v*-release.apk --clobber --repo "$GITHUB_REPOSITORY" 2>&1 | tee /tmp/release-publish.log
+            PUBLISH_STATUS=${PIPESTATUS[0]}
+          else
+            gh release create "$TAG" release-apks/PunchMega-v*-release.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "PunchMega $VERSION_NAME" \
+              --notes-file /tmp/release-notes.md 2>&1 | tee /tmp/release-publish.log
+            PUBLISH_STATUS=${PIPESTATUS[0]}
+          fi
+          set -e
+          if [ "$PUBLISH_STATUS" -ne 0 ]; then
+            ISSUE_NUM=$(gh issue list --repo "$GITHUB_REPOSITORY" --search 'CI Failure Logs in:title' --state open --json number --jq '.[0].number // empty')
+            if [ -n "$ISSUE_NUM" ]; then
+              gh issue comment "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --body-file /tmp/release-publish.log
+            fi
+            cat /tmp/release-publish.log >> "$GITHUB_STEP_SUMMARY"
+            exit "$PUBLISH_STATUS"
+          fi
+          echo "Published [PunchMega $VERSION_NAME](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)." >> "$GITHUB_STEP_SUMMARY"
