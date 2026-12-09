@@ -44,11 +44,11 @@ class ResumableStoredZip64Writer(
         val localOffset = offset
         try {
             val header = little(30 + name.size + 20)
-                .putInt(LOCAL).putShort(45).putShort(UTF8 or DESCRIPTOR).putShort(0).putShort(0).putShort(DOS_DATE)
+                .putInt(LOCAL).putShort(45).putShort((UTF8 or DESCRIPTOR).toShort()).putShort(0).putShort(0).putShort(DOS_DATE)
                 .putInt(0).putInt(UINT32_MAX.toInt()).putInt(UINT32_MAX.toInt())
                 .putShort(name.size.toShort()).putShort(20).put(name)
                 .putShort(ZIP64_EXTRA).putShort(16).putLong(size).putLong(size)
-            write(header.flip())
+            write(header.ready())
 
             val crc = CRC32()
             val buffer = ByteArray(128 * 1024)
@@ -65,7 +65,7 @@ class ResumableStoredZip64Writer(
             }
             if (input.read() != -1) throw java.io.IOException("Entry contains more than $size bytes")
             val checksum = crc.value
-            write(little(24).putInt(DATA_DESCRIPTOR).putInt(checksum.toInt()).putLong(size).putLong(size).flip())
+            write(little(24).putInt(DATA_DESCRIPTOR).putInt(checksum.toInt()).putLong(size).putLong(size).ready())
             channel.force(false)
             val record = ZipCommittedEntry(index, safePath, checksum, size, localOffset, offset)
             entries.add(record)
@@ -84,21 +84,21 @@ class ResumableStoredZip64Writer(
         for (entry in entries.sortedBy { it.index }) {
             val name = entry.path.toByteArray(StandardCharsets.UTF_8)
             val record = little(46 + name.size + 28)
-                .putInt(CENTRAL).putShort(45).putShort(45).putShort(UTF8 or DESCRIPTOR).putShort(0)
+                .putInt(CENTRAL).putShort(45).putShort(45).putShort((UTF8 or DESCRIPTOR).toShort()).putShort(0)
                 .putShort(0).putShort(DOS_DATE).putInt(entry.crc32.toInt())
                 .putInt(UINT32_MAX.toInt()).putInt(UINT32_MAX.toInt())
                 .putShort(name.size.toShort()).putShort(28).putShort(0).putShort(0)
                 .putInt(0).putInt(UINT32_MAX.toInt()).put(name)
                 .putShort(ZIP64_EXTRA).putShort(24).putLong(entry.size).putLong(entry.size).putLong(entry.localHeaderOffset)
-            write(record.flip())
+            write(record.ready())
         }
         val directorySize = offset - directoryOffset
         val zip64Offset = offset
         write(little(56).putInt(END64).putLong(44).putShort(45).putShort(45).putInt(0).putInt(0)
-            .putLong(entries.size.toLong()).putLong(entries.size.toLong()).putLong(directorySize).putLong(directoryOffset).flip())
-        write(little(20).putInt(LOCATOR64).putInt(0).putLong(zip64Offset).putInt(1).flip())
+            .putLong(entries.size.toLong()).putLong(entries.size.toLong()).putLong(directorySize).putLong(directoryOffset).ready())
+        write(little(20).putInt(LOCATOR64).putInt(0).putLong(zip64Offset).putInt(1).ready())
         write(little(22).putInt(END).putShort(0).putShort(0).putShort(0xffff.toShort()).putShort(0xffff.toShort())
-            .putInt(UINT32_MAX.toInt()).putInt(UINT32_MAX.toInt()).putShort(0).flip())
+            .putInt(UINT32_MAX.toInt()).putInt(UINT32_MAX.toInt()).putShort(0).ready())
         channel.force(true)
         return offset
     }
@@ -112,6 +112,7 @@ class ResumableStoredZip64Writer(
     }
 
     private fun little(capacity: Int) = ByteBuffer.allocate(capacity).order(ByteOrder.LITTLE_ENDIAN)
+    private fun ByteBuffer.ready(): ByteBuffer { flip(); return this }
     override fun close() = Unit
 
     companion object {
@@ -122,8 +123,8 @@ class ResumableStoredZip64Writer(
         private const val LOCATOR64 = 0x07064b50
         private const val END = 0x06054b50
         private const val ZIP64_EXTRA: Short = 0x0001
-        private const val UTF8: Short = 0x0800
-        private const val DESCRIPTOR: Short = 0x0008
+        private const val UTF8 = 0x0800
+        private const val DESCRIPTOR = 0x0008
         private const val DOS_DATE: Short = 0x0021
         private const val UINT32_MAX = 0xffffffffL
     }

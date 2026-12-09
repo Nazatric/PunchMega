@@ -247,7 +247,7 @@ class DownloadService : Service() {
                                 catch (e: java.io.IOException) { throw RangeUnsupportedException() }
                                 catch (e: UnsupportedOperationException) { throw RangeUnsupportedException() }
                             }
-                            var transferUrl = url
+                            var transferUrl: String = requireNotNull(url)
                             TransferRetry.execute(
                                 operation = { SegmentedDownloader().download(transferUrl, channel, entry.total, key, segments.map { SegmentRange(it.index, it.start, it.end, it.offset) }) { index, offset ->
                                 updateLock.withLock {
@@ -284,7 +284,7 @@ class DownloadService : Service() {
                     if (!segmented) {
                         val samples = java.util.ArrayDeque<Pair<Long, Long>>()
                         var lastPersist = 0L
-                        var transferUrl = url
+                        var transferUrl: String = requireNotNull(url)
                         TransferRetry.execute(
                             operation = { MegaStreamDownloader().download(transferUrl, channel, entry.downloaded, entry.total, key) { offset ->
                             val now = android.os.SystemClock.elapsedRealtime()

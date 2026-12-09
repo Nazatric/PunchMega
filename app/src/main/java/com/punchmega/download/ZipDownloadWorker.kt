@@ -80,7 +80,7 @@ class ZipDownloadWorker(
         }
     }
 
-    private suspend fun downloadSmall(item: ArchiveItem, folder: String?, onProgress: (Long) -> Unit): Pair<Int, File> {
+    private suspend fun downloadSmall(item: ArchiveItem, folder: String?, onProgress: suspend (Long) -> Unit): Pair<Int, File> {
         val temp = File.createTempFile("punchmega_zip_", ".tmp", context.cacheDir)
         try {
             val key = MegaCrypto.unpack(MegaCrypto.decode(item.nodeKey))
@@ -113,7 +113,7 @@ class ZipDownloadWorker(
         item: ArchiveItem,
         folder: String?,
         activeBytes: AtomicLong,
-        onProgress: (Long) -> Unit
+        onProgress: suspend (Long) -> Unit
     ): ZipCommittedEntry {
         var url = api.cdn(item.nodeId, folder)
         var attemptedBytes = 0L
