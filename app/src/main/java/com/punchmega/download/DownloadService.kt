@@ -193,6 +193,29 @@ class DownloadService : Service() {
             entry = entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else if (e is QuotaExceededException) "QUOTA" else "PAUSED", speed = 0.0, error = e.message ?: "Download failed")
             dao.update(entry)
             showRecovery(entry)
+            if (e is QuotaExceededException) pauseOtherTransfersForQuota(id)
+        }
+    }
+    private fun pauseOtherTransfersForQuota(excludedId: Long) {
+        synchronized(lock) { activeCommands++ }
+        scope.launch {
+            try {
+                commandMutex.withLock {
+                    val others = synchronized(lock) { jobs.filterKeys { it != excludedId }.toList() }
+                    others.forEach { (_, job) -> job.cancelAndJoin() }
+                    others.forEach { (id, _) ->
+                        dao.get(id)?.let { item ->
+                            if (item.status !in listOf("COMPLETED", "CANCELLED", "PUBLISHING")) {
+                                val paused = item.copy(status = "QUOTA", speed = 0.0, error = QuotaExceededException().message)
+                                dao.update(paused); showRecovery(paused)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                synchronized(lock) { activeCommands-- }
+                stopIfIdle()
+            }
         }
     }
     private fun showRecovery(entry: DownloadEntry) {

@@ -13,6 +13,8 @@ class RangeUnsupportedException : IOException("Server or storage does not suppor
 
 class SegmentedDownloader(private val client: OkHttpClient = MegaHttp.client) {
     companion object {
+        @OptIn(ExperimentalCoroutinesApi::class)
+        private val segmentDispatcher = Dispatchers.IO.limitedParallelism(24)
         fun ranges(size: Long, requested: Int): List<SegmentRange> {
             require(size > 0 && requested > 0)
             val blocks = (size + 15) / 16
@@ -28,7 +30,7 @@ class SegmentedDownloader(private val client: OkHttpClient = MegaHttp.client) {
                          segments: List<SegmentRange>, progress: suspend (Int, Long) -> Unit) = coroutineScope {
         require(segments.isNotEmpty() && segments.first().start == 0L && segments.last().end == size)
         require(segments.zipWithNext().all { (a, b) -> a.end == b.start })
-        segments.map { segment -> async(Dispatchers.IO) {
+        segments.map { segment -> async(segmentDispatcher) {
             require(segment.start % 16 == 0L && segment.offset in segment.start..segment.end)
             if (segment.offset == segment.end) return@async
             val start = segment.offset - segment.offset % 16
@@ -45,13 +47,14 @@ class SegmentedDownloader(private val client: OkHttpClient = MegaHttp.client) {
                 progress(segment.index, start)
                 val cipher = MegaCrypto.ctr(key, start)
                 val inputBuffer = ByteArray(256 * 1024); val outputBuffer = ByteArray(inputBuffer.size + 16)
-                val buffer = ByteBuffer.wrap(outputBuffer); var position = start
+                val buffer = ByteBuffer.wrap(outputBuffer); var position = start; var received = 0L
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val count = input.read(inputBuffer)
                     if (count < 0) break
                     if (count == 0) continue
-                    if (position + count > segment.end) throw IOException("Segment response exceeds requested range")
+                    received += count
+                    if (received > segment.end - start) throw IOException("Segment response exceeds requested range")
                     val written = cipher.update(inputBuffer, 0, count, outputBuffer, 0)
                     buffer.clear(); buffer.limit(written)
                     try { while (buffer.hasRemaining()) { val n = destination.write(buffer, position); if (n <= 0) throw IOException("Write made no progress"); position += n } }
@@ -60,6 +63,7 @@ class SegmentedDownloader(private val client: OkHttpClient = MegaHttp.client) {
                     progress(segment.index, position)
                 }
                 val remaining = cipher.doFinal(outputBuffer, 0)
+                if (position + remaining > segment.end) throw IOException("Decrypted segment exceeds requested range")
                 buffer.clear(); buffer.limit(remaining)
                 try { while (buffer.hasRemaining()) { val n = destination.write(buffer, position); if (n <= 0) throw IOException("Write made no progress"); position += n } }
                 catch (e: UnsupportedOperationException) { throw RangeUnsupportedException() }
