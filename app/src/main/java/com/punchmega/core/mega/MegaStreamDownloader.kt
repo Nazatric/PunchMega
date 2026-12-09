@@ -12,14 +12,14 @@ import okhttp3.Request
 class QuotaExceededException : java.io.IOException("IP quota reached. Toggle Airplane Mode or switch VPN, then tap Resume.")
 
 /** Streams to a seekable pending file. The caller owns persistence, publication and deletion. */
-class MegaStreamDownloader(private val client: OkHttpClient = OkHttpClient()) {
+class MegaStreamDownloader(private val client: OkHttpClient = MegaHttp.client) {
     suspend fun download(url: String, destination: FileChannel, downloadedBytes: Long, totalBytes: Long, key: MegaCrypto.FileKey, onProgress: suspend (Long) -> Unit) = withContext(Dispatchers.IO) {
         require(downloadedBytes in 0..totalBytes)
         require(destination.size() >= downloadedBytes) { "Persisted offset exceeds file length" }
         val offset = downloadedBytes - downloadedBytes % 16
-        val request = Request.Builder().url(url).header("Range", "bytes=$offset-").build()
+        val request = Request.Builder().url(url).header("Range", "bytes=$offset-").header("Accept-Encoding", "identity").build()
         client.newCall(request).execute().use { response ->
-            if (response.code == 509) throw QuotaExceededException()
+            if (response.code == 509 || response.code == 429) throw QuotaExceededException()
             if (response.code != 206 && !(offset == 0L && response.code == 200)) throw java.io.IOException("Unexpected CDN response: ${response.code}")
             if (response.code == 206) {
                 val range = response.header("Content-Range") ?: throw java.io.IOException("Missing Content-Range")
@@ -28,7 +28,7 @@ class MegaStreamDownloader(private val client: OkHttpClient = OkHttpClient()) {
             }
             val input = response.body?.byteStream() ?: throw java.io.IOException("Empty CDN response")
             onProgress(offset); destination.truncate(offset); destination.position(offset)
-            val cipher = MegaCrypto.ctr(key, offset); val buffer = ByteArray(64 * 1024); var position = offset
+            val cipher = MegaCrypto.ctr(key, offset); val buffer = ByteArray(256 * 1024); var position = offset
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val count = input.read(buffer)

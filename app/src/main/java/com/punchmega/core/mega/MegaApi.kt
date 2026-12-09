@@ -9,14 +9,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-class MegaApi(private val client: OkHttpClient = OkHttpClient()) {
+class MegaApi(private val client: OkHttpClient = MegaHttp.client) {
     private val sequence = AtomicLong(System.currentTimeMillis())
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private suspend fun call(body: JsonObject, folder: String? = null): JsonObject = withContext(Dispatchers.IO) {
         val endpoint = "https://g.api.mega.co.nz/cs?id=${sequence.incrementAndGet()}" + (folder?.let { "&n=$it" } ?: "")
         val req = Request.Builder().url(endpoint).post(JsonArray(listOf(body)).toString().toRequestBody("application/json".toMediaType())).build()
         client.newCall(req).execute().use { response ->
-            if (response.code == 509) throw QuotaExceededException()
+            if (response.code == 509 || response.code == 429) throw QuotaExceededException()
             check(response.isSuccessful) { "Mega API HTTP ${response.code}" }
             parseResponse(json.parseToJsonElement(response.body?.string() ?: error("Empty API response")))
         }

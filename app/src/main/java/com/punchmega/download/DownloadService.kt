@@ -30,6 +30,7 @@ class DownloadService : Service() {
     private var latestStartId = 0
     private var slots = Semaphore(2)
     private var configured = false
+    private var threadsPerFile = 4
     private val dao by lazy { QueueDatabase.get(this).queue() }
     private val store by lazy { DownloadStore(this) }
     private lateinit var wakeLock: PowerManager.WakeLock
@@ -52,7 +53,7 @@ class DownloadService : Service() {
                     val job = synchronized(lock) { jobs[id] }; job?.cancelAndJoin()
                     dao.get(id)?.let { entry ->
                         if (entry.status == "COMPLETED" || entry.status == "PUBLISHING") return@let
-                        if (intent.action == "cancel") entry.uri?.let { store.delete(Uri.parse(it)) }
+                        if (intent.action == "cancel") { entry.uri?.let { store.delete(Uri.parse(it)) }; dao.deleteSegments(id) }
                         val updated = entry.copy(status = if (intent.action == "cancel") "CANCELLED" else "PAUSED", uri = if (intent.action == "cancel") null else entry.uri, speed = 0.0)
                         dao.update(updated)
                         if (intent.action == "pause") showRecovery(updated) else getSystemService(NotificationManager::class.java).cancel((id + 100).toInt())
@@ -72,7 +73,12 @@ class DownloadService : Service() {
         return START_REDELIVER_INTENT
     }
     private suspend fun schedule() {
-        if (!configured) { slots = Semaphore(SettingsRepository(this).data.first().concurrency.coerceIn(1, 3)); configured = true }
+        if (!configured) {
+            val settings = SettingsRepository(this).data.first()
+            val files = if (settings.concurrency == 0) Runtime.getRuntime().availableProcessors().coerceIn(1, 4) else settings.concurrency.coerceIn(1, 4)
+            threadsPerFile = if (settings.threads == 0) Runtime.getRuntime().availableProcessors().coerceIn(4, 12) else settings.threads
+            slots = Semaphore(files); configured = true
+        }
         val pending = dao.pending()
         val toStart = mutableListOf<Job>()
         synchronized(lock) {
@@ -111,24 +117,67 @@ class DownloadService : Service() {
                 val url = MegaApi().file(entry.nodeId, if (link.isFolder) link.id else null).getValue("g").jsonPrimitive.content
                 val key = MegaCrypto.unpack(MegaCrypto.decode(entry.nodeKey))
                 val pfd = contentResolver.openFileDescriptor(uri, "rw") ?: error("Cannot open pending download")
-                var lastTime = android.os.SystemClock.elapsedRealtime()
-                var lastBytes = entry.downloaded
-                var speed = 0.0
-                var lastPersist = 0L
                 android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { stream -> stream.channel.use { channel ->
-                    MegaStreamDownloader().download(url, channel, entry.downloaded, entry.total, key) { offset ->
-                        val now = android.os.SystemClock.elapsedRealtime()
-                        if (now - lastTime >= 1000) { speed = (offset - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime); lastTime = now; lastBytes = offset }
-                        entry = entry.copy(downloaded = offset, speed = speed)
-                        if (lastPersist == 0L || now - lastPersist >= 500 || offset == entry.total) {
-                            dao.update(entry); lastPersist = now
-                            getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, offset, entry.total, entry.id, speed))
+                    val oldSegments = dao.segments(id)
+                    var segmented = oldSegments.isNotEmpty() || (entry.total > 4L * 1024 * 1024 && threadsPerFile > 1)
+                    if (segmented) {
+                        var segments = if (oldSegments.isNotEmpty()) oldSegments else SegmentedDownloader.ranges(entry.total, threadsPerFile).map { range ->
+                            DownloadSegment(id, range.index, range.start, range.end, entry.downloaded.coerceIn(range.start, range.end))
+                        }.also { dao.saveSegments(it) }
+                        val updateLock = Mutex()
+                        var lastPersist = 0L
+                        val samples = java.util.ArrayDeque<Pair<Long, Long>>()
+                        try {
+                            if (channel.size() < entry.total) {
+                                try { if (channel.write(java.nio.ByteBuffer.wrap(byteArrayOf(0)), entry.total - 1) != 1) throw RangeUnsupportedException() }
+                                catch (e: java.io.IOException) { throw RangeUnsupportedException() }
+                                catch (e: UnsupportedOperationException) { throw RangeUnsupportedException() }
+                            }
+                            SegmentedDownloader().download(url, channel, entry.total, key, segments.map { SegmentRange(it.index, it.start, it.end, it.offset) }) { index, offset ->
+                                updateLock.withLock {
+                                    val previous = segments.first { it.index == index }
+                                    segments = segments.map { if (it.index == index) it.copy(offset = offset) else it }
+                                    val done = segments.sumOf { it.offset - it.start }
+                                    val now = android.os.SystemClock.elapsedRealtime()
+                                    samples.addLast(now to done)
+                                    while (samples.size > 1 && now - samples.first().first > 2000) samples.removeFirst()
+                                    val first = samples.first()
+                                    val speed = if (now > first.first) ((done - first.second).coerceAtLeast(0) * 1000.0 / (now - first.first)) else 0.0
+                                    entry = entry.copy(downloaded = done, speed = speed)
+                                    if (lastPersist == 0L || offset < previous.offset || now - lastPersist >= 250 || done == entry.total) {
+                                        dao.saveSegments(segments); dao.update(entry); lastPersist = now
+                                        getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, done, entry.total, id, speed))
+                                    }
+                                }
+                            }
+                        } catch (e: RangeUnsupportedException) {
+                            segmented = false
+                        } finally {
+                            withContext(NonCancellable) { updateLock.withLock { dao.saveSegments(segments); dao.update(entry) } }
+                        }
+                        if (!segmented) {
+                            entry = entry.copy(downloaded = 0, speed = 0.0); dao.update(entry)
+                            dao.deleteSegments(id)
+                            channel.truncate(0); channel.position(0)
+                        }
+                    }
+                    if (!segmented) {
+                        var lastTime = android.os.SystemClock.elapsedRealtime(); var lastBytes = entry.downloaded; var speed = 0.0; var lastPersist = 0L
+                        MegaStreamDownloader().download(url, channel, entry.downloaded, entry.total, key) { offset ->
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - lastTime >= 1000) { speed = (offset - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime); lastTime = now; lastBytes = offset }
+                            entry = entry.copy(downloaded = offset, speed = speed)
+                            if (lastPersist == 0L || now - lastPersist >= 250 || offset == entry.total) {
+                                dao.update(entry); lastPersist = now
+                                getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, offset, entry.total, entry.id, speed))
+                            }
                         }
                     }
                 } }
+
             }
             entry = entry.copy(status = "PUBLISHING", downloaded = entry.total); dao.update(entry)
-            store.publish(uri); dao.update(entry.copy(status = "COMPLETED"))
+            store.publish(uri); dao.update(entry.copy(status = "COMPLETED")); dao.deleteSegments(id)
         } catch (e: CancellationException) {
             withContext(NonCancellable) { dao.update(entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else "PAUSED", speed = 0.0)) }
             throw e
