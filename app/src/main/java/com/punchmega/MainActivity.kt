@@ -1,6 +1,8 @@
 package com.punchmega
 
 import android.content.ClipboardManager
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -9,6 +11,9 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
@@ -90,6 +95,15 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Explore(vm: AppViewModel, incoming: String) {
     val tree by vm.tree.collectAsStateWithLifecycle(); val loading by vm.loading.collectAsStateWithLifecycle(); val error by vm.error.collectAsStateWithLifecycle(); val recent by vm.recent.collectAsStateWithLifecycle()
     val context = LocalContext.current; val clipboard = remember { context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
+    var pendingSelection by remember { mutableStateOf<Set<String>?>(null) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pendingSelection?.let { ids -> vm.enqueue(ids) }; pendingSelection = null
+    }
+    fun enqueue(ids: Set<String>) {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            pendingSelection = ids; notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else vm.enqueue(ids)
+    }
     var clipboardLink by remember { mutableStateOf<String?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, clipboard) {
@@ -143,15 +157,15 @@ class MainActivity : ComponentActivity() {
                     val files = if (item.folder) t.filesBelow(item.id) else listOf(item)
                     ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }) }, supportingContent = { Text(if (item.folder) "${files.size} files · ${formatSize(files.sumOf { it.size })}" else formatSize(item.size)) },
                         leadingContent = { Icon(if (item.folder) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
-                        trailingContent = { Row { Checkbox(item.id in selected, { selected = if (it) selected + item.id else selected - item.id }); IconButton(onClick = { vm.enqueue(setOf(item.id)) }) { Icon(Icons.Default.Download, "Download") } } },
+                        trailingContent = { Row { Checkbox(item.id in selected, { selected = if (it) selected + item.id else selected - item.id }); IconButton(onClick = { enqueue(setOf(item.id)) }) { Icon(Icons.Default.Download, "Download") } } },
                         modifier = Modifier.clickable(enabled = item.folder) { current = item.id })
                 }
             }
             val all = t.filesBelow(t.rootId)
             Box {
-                SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { vm.enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected) }) { Text(if (selected.isEmpty()) "Download All (${all.size}, ${formatSize(all.sumOf { it.size })})" else "Download Selected (${selected.size})") } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
+                SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected) }) { Text(if (selected.isEmpty()) "Download All (${all.size}, ${formatSize(all.sumOf { it.size })})" else "Download Selected (${selected.size})") } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Download Current Folder" else "Download All") }, onClick = { vm.enqueue(setOf(if (selected.isEmpty()) current ?: t.rootId else t.rootId)); menu = false })
+                    DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Download Current Folder" else "Download All") }, onClick = { enqueue(setOf(if (selected.isEmpty()) current ?: t.rootId else t.rootId)); menu = false })
                     DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Select All in Folder" else "Clear Selection") }, onClick = { selected = if (selected.isEmpty()) visible.map { it.id }.toSet() else emptySet(); menu = false })
                 }
             }

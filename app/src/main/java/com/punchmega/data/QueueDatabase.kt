@@ -2,10 +2,12 @@ package com.punchmega.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.compose.runtime.Immutable
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
+@Immutable
 @Entity(tableName = "downloads")
 data class DownloadEntry(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -13,6 +15,7 @@ data class DownloadEntry(
     val relativePath: String, val total: Long, val downloaded: Long = 0,
     val uri: String? = null, @ColumnInfo(defaultValue = "0.0") val speed: Double = 0.0, val status: String = "QUEUED", val error: String? = null
 )
+@Immutable
 @Entity(tableName = "recent_links")
 data class RecentLink(@PrimaryKey val link: String, val timestamp: Long)
 @Dao interface QueueDao {

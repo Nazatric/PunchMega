@@ -45,10 +45,15 @@ class DownloadService : Service() {
                     val job = synchronized(lock) { jobs[id] }; job?.cancelAndJoin()
                     dao.get(id)?.let { entry ->
                         if (intent.action == "cancel") entry.uri?.let { store.delete(Uri.parse(it)) }
-                        dao.update(entry.copy(status = if (intent.action == "cancel") "CANCELLED" else "PAUSED", uri = if (intent.action == "cancel") null else entry.uri))
+                        val updated = entry.copy(status = if (intent.action == "cancel") "CANCELLED" else "PAUSED", uri = if (intent.action == "cancel") null else entry.uri, speed = 0.0)
+                        dao.update(updated)
+                        if (intent.action == "pause") showRecovery(updated) else getSystemService(NotificationManager::class.java).cancel((id + 100).toInt())
                     }
                 }
-                "resume" -> dao.get(id)?.let { if (it.status !in listOf("COMPLETED", "CANCELLED")) dao.update(it.copy(status = "QUEUED", error = null)) }
+                "resume" -> dao.get(id)?.let {
+                    if (it.status !in listOf("COMPLETED", "CANCELLED")) dao.update(it.copy(status = if (it.status == "PUBLISHING") "PUBLISHING" else "QUEUED", error = null))
+                    getSystemService(NotificationManager::class.java).cancel((id + 100).toInt())
+                }
             }
             schedule()
         }
@@ -94,19 +99,43 @@ class DownloadService : Service() {
                 var lastTime = android.os.SystemClock.elapsedRealtime()
                 var lastBytes = entry.downloaded
                 var speed = 0.0
+                var lastPersist = 0L
                 android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { stream -> stream.channel.use { channel ->
                     MegaStreamDownloader().download(url, channel, entry.downloaded, entry.total, key) { offset ->
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now - lastTime >= 1000) { speed = (offset - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime); lastTime = now; lastBytes = offset }
-                        entry = entry.copy(downloaded = offset, speed = speed); dao.update(entry)
-                        getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, offset, entry.total, entry.id, speed))
+                        entry = entry.copy(downloaded = offset, speed = speed)
+                        if (lastPersist == 0L || now - lastPersist >= 500 || offset == entry.total) {
+                            dao.update(entry); lastPersist = now
+                            getSystemService(NotificationManager::class.java).notify(1, notification(entry.name, offset, entry.total, entry.id, speed))
+                        }
                     }
                 } }
             }
             entry = entry.copy(status = "PUBLISHING", downloaded = entry.total); dao.update(entry)
             store.publish(uri); dao.update(entry.copy(status = "COMPLETED"))
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { dao.update(entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else if (e is QuotaExceededException) "QUOTA" else "PAUSED", error = e.message ?: "Download failed")) }
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { dao.update(entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else "PAUSED", speed = 0.0)) }
+            throw e
+        } catch (e: Exception) {
+            entry = entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else if (e is QuotaExceededException) "QUOTA" else "PAUSED", speed = 0.0, error = e.message ?: "Download failed")
+            dao.update(entry)
+            showRecovery(entry)
+        }
+    }
+    private fun showRecovery(entry: DownloadEntry) {
+        fun actionIntent(action: String, request: Int): PendingIntent {
+            val intent = Intent(this, DownloadService::class.java).setAction(action).putExtra("id", entry.id)
+            return PendingIntent.getForegroundService(this, request, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        val notification = NotificationCompat.Builder(this, "downloads")
+            .setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(entry.name)
+            .setContentText(entry.error ?: "Download paused")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(entry.error ?: "Download paused"))
+            .addAction(android.R.drawable.ic_media_play, "Resume", actionIntent("resume", (entry.id * 2 + 10000).toInt()))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", actionIntent("cancel", (entry.id * 2 + 10001).toInt()))
+            .setAutoCancel(true).build()
+        getSystemService(NotificationManager::class.java).notify((entry.id + 100).toInt(), notification)
     }
     private fun notification(name: String, done: Long, total: Long, id: Long, speed: Double): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

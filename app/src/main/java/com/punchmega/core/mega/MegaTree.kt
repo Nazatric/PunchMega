@@ -1,11 +1,14 @@
 package com.punchmega.core.mega
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 
 /** A decrypted public node. Key material never appears in UI labels or logs. */
+@Immutable
 data class MegaNode(val id: String, val parent: String?, val folder: Boolean, val name: String, val size: Long, val rawKey: String?)
+@Immutable
 data class MegaTree(val link: MegaLink, val nodes: List<MegaNode>, val rootId: String) {
     fun children(id: String) = nodes.filter { it.parent == id }
     fun filesBelow(id: String): List<MegaNode> {

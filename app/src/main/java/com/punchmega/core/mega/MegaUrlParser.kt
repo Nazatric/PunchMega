@@ -1,7 +1,9 @@
 package com.punchmega.core.mega
 
+import androidx.compose.runtime.Immutable
 import java.net.URI
 
+@Immutable
 data class MegaLink(val id: String, val key: String, val isFolder: Boolean, val targetId: String? = null, val targetIsFolder: Boolean? = null, val original: String)
 
 object MegaUrlParser {
