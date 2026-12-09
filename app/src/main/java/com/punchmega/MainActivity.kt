@@ -16,6 +16,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -69,19 +72,19 @@ class MainActivity : ComponentActivity() {
     val dark = when (settings.theme) { "Dark" -> true; "Light" -> false; else -> isSystemInDarkTheme() }
     val context = LocalContext.current
     var colors = if (settings.dynamic && Build.VERSION.SDK_INT >= 31) { if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context) } else if (dark) darkColorScheme() else lightColorScheme()
-    if (dark && settings.oled) colors = colors.copy(background = Color.Black, surface = Color.Black)
+    if (dark && settings.oled) colors = colors.copy(background = Color.Black, surface = Color.Black, surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF0F0F0F), surfaceContainer = Color(0xFF141414), surfaceContainerHigh = Color(0xFF191919))
     MaterialExpressiveTheme(colorScheme = colors, motionScheme = MotionScheme.expressive()) {
         val nav = rememberNavController()
         val backStack by nav.currentBackStackEntryAsState()
         val tabs = listOf("Explore", "Downloads", "Settings")
         val icons = listOf(Icons.Default.Explore, Icons.Default.Download, Icons.Default.Settings)
-        Scaffold(bottomBar = { NavigationBar { tabs.forEachIndexed { index, label -> NavigationBarItem(selected = when (index) { 0 -> backStack?.destination?.hasRoute<ExploreRoute>() == true; 1 -> backStack?.destination?.hasRoute<DownloadsRoute>() == true; else -> backStack?.destination?.hasRoute<SettingsRoute>() == true }, onClick = {
+        Scaffold(bottomBar = { NavigationBar(containerColor = MaterialTheme.colorScheme.surface) { tabs.forEachIndexed { index, label -> NavigationBarItem(selected = when (index) { 0 -> backStack?.destination?.hasRoute<ExploreRoute>() == true; 1 -> backStack?.destination?.hasRoute<DownloadsRoute>() == true; else -> backStack?.destination?.hasRoute<SettingsRoute>() == true }, onClick = {
             when (index) {
                 0 -> nav.navigate(ExploreRoute) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
                 1 -> nav.navigate(DownloadsRoute) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
                 else -> nav.navigate(SettingsRoute) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
             }
-        }, icon = { Icon(icons[index], null) }, label = { Text(label) }) } } }) { padding ->
+        }, icon = { Icon(icons[index], null) }, label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }) } } }) { padding ->
             NavHost(navController = nav, startDestination = ExploreRoute, modifier = Modifier.padding(padding).fillMaxSize()) {
                 composable<ExploreRoute> { Explore(vm, incoming) }
                 composable<DownloadsRoute> { Downloads(vm) }
@@ -147,7 +150,7 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 crumbs.forEachIndexed { index, crumb ->
                     if (index > 0) Text(" / ", Modifier.padding(top = 12.dp))
-                    TextButton(onClick = { current = crumb.id }) { Text(crumb.name.ifBlank { "Root" }) }
+                    TextButton(onClick = { current = crumb.id }) { Text(crumb.name.ifBlank { "Root" }, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 }
             }
             OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -155,15 +158,16 @@ class MainActivity : ComponentActivity() {
             LazyColumn(Modifier.weight(1f)) {
                 items(filtered, key = { it.id }) { item ->
                     val files = if (item.folder) t.filesBelow(item.id) else listOf(item)
-                    ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }) }, supportingContent = { Text(if (item.folder) "${t.children(item.id).size} items · ${formatSize(files.sumOf { it.size })}" else formatSize(item.size)) },
+                    ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(if (item.folder) "${t.children(item.id).size} items · ${formatSize(files.sumOf { it.size })}" else formatSize(item.size), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { Icon(if (item.folder) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
                         trailingContent = { Row { Checkbox(item.id in selected, { selected = if (it) selected + item.id else selected - item.id }); IconButton(onClick = { enqueue(setOf(item.id)) }) { Icon(Icons.Default.Download, "Download") } } },
                         modifier = Modifier.clickable(enabled = item.folder) { current = item.id })
                 }
             }
             val all = t.filesBelow(t.rootId)
+            Text("${all.size} files · ${formatSize(all.sumOf { it.size })}", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             Box {
-                SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected) }) { Text(if (selected.isEmpty()) "Download All (${all.size} files, ${formatSize(all.sumOf { it.size })})" else "Download Selected (${selected.size})") } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
+                SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected) }) { Text(if (selected.isEmpty()) "Download All" else "Download (${selected.size})", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Download Current Folder" else "Download All") }, onClick = { enqueue(setOf(if (selected.isEmpty()) current ?: t.rootId else t.rootId)); menu = false })
                     DropdownMenuItem(text = { Text(if (selected.isEmpty()) "Select All in Folder" else "Clear Selection") }, onClick = { selected = if (selected.isEmpty()) visible.map { it.id }.toSet() else emptySet(); menu = false })
@@ -181,12 +185,12 @@ class MainActivity : ComponentActivity() {
         item { Text("Downloads", style = MaterialTheme.typography.headlineMedium) }
         items(entries, key = { it.id }) { entry ->
             Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { Column(Modifier.padding(16.dp)) {
-                Text(entry.name, style = MaterialTheme.typography.titleMedium); Text("${entry.status} · ${formatSize(entry.downloaded)} / ${formatSize(entry.total)}")
+                Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Text("${entry.status} · ${formatSize(entry.downloaded)} / ${formatSize(entry.total)}")
                 if (entry.status == "ACTIVE" && entry.speed > 0) Text("${"%.2f".format(entry.speed / 1048576)} MB/s · ${((entry.total - entry.downloaded) / entry.speed).toLong()}s remaining")
                 if (entry.status == "ACTIVE") LinearWavyProgressIndicator(progress = { if (entry.total > 0) (entry.downloaded.toFloat() / entry.total).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth())
-                Text(entry.relativePath + entry.name, style = MaterialTheme.typography.bodySmall)
+                Text(entry.relativePath + entry.name, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 entry.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Row {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
                     if (entry.status in listOf("ACTIVE", "QUEUED")) TextButton(onClick = { vm.action("pause", entry.id) }) { Text("Pause") }
                     if (entry.status in listOf("PAUSED", "QUOTA")) TextButton(onClick = { vm.action("resume", entry.id) }) { Text(if (entry.status == "PAUSED" && entry.error != null) "Retry" else "Resume") }
                     if (entry.status !in listOf("COMPLETED", "CANCELLED")) TextButton(onClick = { vm.action("cancel", entry.id) }) { Text("Cancel") }
@@ -203,13 +207,19 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun SettingsScreen(vm: AppViewModel) {
     val settings by vm.prefs.collectAsStateWithLifecycle(); val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val systemDark = isSystemInDarkTheme()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineMedium); Text("Theme")
-        Row { listOf("System", "Light", "Dark").forEach { mode -> FilterChip(selected = settings.theme == mode, onClick = { scope.launch { vm.settings.setTheme(mode) } }, label = { Text(mode) }, modifier = Modifier.padding(end = 4.dp)) } }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("OLED pure black"); Switch(settings.oled, { scope.launch { vm.settings.setOled(it) } }) }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("Dynamic color"); Switch(settings.dynamic, { scope.launch { vm.settings.setDynamic(it) } }) }
-        Text("Concurrent downloads")
-        ConnectedChoices(listOf("1", "2", "3"), settings.concurrency.toString()) { value -> scope.launch { vm.settings.setConcurrency(value.toInt()) } }
+        ConnectedChoices(listOf("System", "Light", "Dark"), settings.theme) { mode -> scope.launch { vm.settings.setTheme(mode) } }
+        AnimatedVisibility(visible = settings.theme == "Dark" || (settings.theme == "System" && systemDark)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text("OLED pure black", Modifier.weight(1f)); Switch(settings.oled, { scope.launch { vm.settings.setOled(it) } }) }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text("Dynamic color", Modifier.weight(1f)); Switch(settings.dynamic, { scope.launch { vm.settings.setDynamic(it) } }) }
+        Text("Concurrent files")
+        ConnectedChoices(listOf("1", "2", "3", "4", "Auto"), if (settings.concurrency == 0) "Auto" else settings.concurrency.toString()) { value -> scope.launch { vm.settings.setConcurrency(if (value == "Auto") 0 else value.toInt()) } }
+        Text("Threads per file")
+        ConnectedChoices(listOf("1", "4", "6", "8", "Max"), if (settings.threads == 0) "Max" else settings.threads.toString()) { value -> scope.launch { vm.settings.setThreads(if (value == "Max") 0 else value.toInt()) } }
+        Text("Changes apply to the next download session.", style = MaterialTheme.typography.bodySmall)
         Text("Save location: Downloads/PunchMega/<Folder or Link>")
     }
 }
@@ -217,13 +227,13 @@ private fun formatSize(bytes: Long): String = when { bytes >= 1_073_741_824 -> "
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun ConnectedChoices(options: List<String>, selected: String, onSelect: (String) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
         options.forEachIndexed { i, option ->
             ToggleButton(checked = selected == option, onCheckedChange = { onSelect(option) }, shapes = when (i) {
                 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                 options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                 else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-            }) { Text(option) }
+            }) { Text(option, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
         }
     }
 }
