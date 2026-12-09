@@ -154,6 +154,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -188,7 +189,25 @@ jobs:
 
           Built and verified by [GitHub Actions](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
           EOF
-          gh release create "$TAG" release-apks/PunchMega-v*-release.apk \
-            --target "$GITHUB_SHA" \
-            --title "PunchMega $VERSION_NAME" \
-            --notes-file /tmp/release-notes.md
+          set +e
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-apks/PunchMega-v*-release.apk --clobber --repo "$GITHUB_REPOSITORY" 2>&1 | tee /tmp/release-publish.log
+            PUBLISH_STATUS=${PIPESTATUS[0]}
+          else
+            gh release create "$TAG" release-apks/PunchMega-v*-release.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "PunchMega $VERSION_NAME" \
+              --notes-file /tmp/release-notes.md 2>&1 | tee /tmp/release-publish.log
+            PUBLISH_STATUS=${PIPESTATUS[0]}
+          fi
+          set -e
+          if [ "$PUBLISH_STATUS" -ne 0 ]; then
+            ISSUE_NUM=$(gh issue list --repo "$GITHUB_REPOSITORY" --search 'CI Failure Logs in:title' --state open --json number --jq '.[0].number // empty')
+            if [ -n "$ISSUE_NUM" ]; then
+              gh issue comment "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --body-file /tmp/release-publish.log
+            fi
+            cat /tmp/release-publish.log >> "$GITHUB_STEP_SUMMARY"
+            exit "$PUBLISH_STATUS"
+          fi
+          echo "Published [PunchMega $VERSION_NAME](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)." >> "$GITHUB_STEP_SUMMARY"
