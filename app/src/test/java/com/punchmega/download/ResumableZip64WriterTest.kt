@@ -40,7 +40,7 @@ class ResumableZip64WriterTest {
             ZipFile(file).use { zip ->
                 assertEquals(sources.size, zip.entries().asSequence().count())
                 sources.forEach { (path, expected) ->
-                    val entry = zip.getEntry(path) ?: fail("Missing $path")
+                    val entry: java.util.zip.ZipEntry = zip.getEntry(path) ?: throw AssertionError("Missing $path")
                     assertEquals(java.util.zip.ZipEntry.STORED, entry.method)
                     assertArrayEquals(expected, zip.getInputStream(entry).use { it.readBytes() })
                 }
