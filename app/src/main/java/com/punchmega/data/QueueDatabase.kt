@@ -18,7 +18,7 @@ data class RecentLink(@PrimaryKey val link: String, val timestamp: Long)
 @Dao interface QueueDao {
     @Query("SELECT * FROM downloads ORDER BY id DESC") fun observe(): Flow<List<DownloadEntry>>
     @Query("SELECT * FROM downloads WHERE id = :id") suspend fun get(id: Long): DownloadEntry?
-    @Query("SELECT * FROM downloads WHERE status IN ('QUEUED','ACTIVE') ORDER BY id") suspend fun pending(): List<DownloadEntry>
+    @Query("SELECT * FROM downloads WHERE status IN ('QUEUED','ACTIVE','PUBLISHING') ORDER BY id") suspend fun pending(): List<DownloadEntry>
     @Insert suspend fun insert(item: DownloadEntry): Long
     @Update suspend fun update(item: DownloadEntry)
     @Query("SELECT * FROM recent_links ORDER BY timestamp DESC LIMIT 20") fun recent(): Flow<List<RecentLink>>

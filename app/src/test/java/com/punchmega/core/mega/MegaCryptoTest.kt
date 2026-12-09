@@ -12,6 +12,13 @@ class MegaCryptoTest {
         assertArrayEquals(ByteArray(16) { (k[it].toInt() xor k[it+16].toInt()).toByte() }, f.aesKey)
         assertArrayEquals(k.copyOfRange(16,24), f.nonce)
     }
+    @Test fun nodeKeyEcb() {
+        val shared = ByteArray(16) { (it * 2).toByte() }
+        val key = ByteArray(32) { (it + 3).toByte() }
+        val cipher = Cipher.getInstance("AES/ECB/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(shared, "AES"))
+        assertArrayEquals(key, MegaCrypto.decryptNodeKey(cipher.doFinal(key), shared))
+    }
     @Test fun attributes() {
         val key = ByteArray(16) { it.toByte() }; val text = "MEGA{\"n\":\"hello.txt\"}".toByteArray()
         val data = text.copyOf((text.size + 15) / 16 * 16)

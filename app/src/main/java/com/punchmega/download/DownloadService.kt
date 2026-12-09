@@ -75,6 +75,10 @@ class DownloadService : Service() {
     private suspend fun transfer(id: Long) {
         var entry = dao.get(id) ?: return
         try {
+            if (entry.status == "PUBLISHING") {
+                val saved = entry.uri ?: error("Missing pending download URI")
+                store.publish(Uri.parse(saved)); dao.update(entry.copy(status = "COMPLETED", downloaded = entry.total)); return
+            }
             entry = entry.copy(status = "ACTIVE", error = null); dao.update(entry)
             val uri = entry.uri?.let(Uri::parse) ?: store.create(entry.name, entry.relativePath).also {
                 entry = entry.copy(uri = it.toString()); dao.update(entry)
@@ -96,9 +100,10 @@ class DownloadService : Service() {
                     }
                 } }
             }
-            store.publish(uri); dao.update(entry.copy(status = "COMPLETED", downloaded = entry.total))
+            entry = entry.copy(status = "PUBLISHING", downloaded = entry.total); dao.update(entry)
+            store.publish(uri); dao.update(entry.copy(status = "COMPLETED"))
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { dao.update(entry.copy(status = if (e is QuotaExceededException) "QUOTA" else "PAUSED", error = e.message ?: "Download failed")) }
+        catch (e: Exception) { dao.update(entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else if (e is QuotaExceededException) "QUOTA" else "PAUSED", error = e.message ?: "Download failed")) }
     }
     private fun notification(name: String, done: Long, total: Long, id: Long, speed: Double): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
