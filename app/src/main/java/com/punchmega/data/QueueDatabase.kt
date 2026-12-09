@@ -5,6 +5,7 @@ import androidx.room.*
 import androidx.compose.runtime.Immutable
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+
 import kotlinx.coroutines.flow.Flow
 
 @Immutable
@@ -66,7 +67,7 @@ data class QueueSummary(val total: Int, val active: Int, val paused: Int, val do
     @Query("SELECT * FROM recent_links ORDER BY timestamp DESC LIMIT 20") fun recent(): Flow<List<RecentLink>>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun remember(item: RecentLink)
 }
-@Database(entities = [DownloadEntry::class, RecentLink::class, DownloadSegment::class, ArchiveItem::class], version = 5, exportSchema = false)
+@Database(entities = [DownloadEntry::class, RecentLink::class, DownloadSegment::class, ArchiveItem::class], version = 6, exportSchema = false)
 abstract class QueueDatabase : RoomDatabase() {
     abstract fun queue(): QueueDao
     companion object {
@@ -81,7 +82,51 @@ abstract class QueueDatabase : RoomDatabase() {
                     db.execSQL("ALTER TABLE downloads ADD COLUMN packedFiles INTEGER NOT NULL DEFAULT 0")
                     db.execSQL("ALTER TABLE downloads ADD COLUMN totalFiles INTEGER NOT NULL DEFAULT 0")
                     db.execSQL("CREATE TABLE IF NOT EXISTS archive_items (downloadId INTEGER NOT NULL, `index` INTEGER NOT NULL, nodeId TEXT NOT NULL, nodeKey TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(downloadId, `index`), FOREIGN KEY(downloadId) REFERENCES downloads(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
-                } }).build().also { instance = it }
+                } }, object : Migration(5, 6) { override fun migrate(db: SupportSQLiteDatabase) {
+                    val columns = QueueMigrationCompatibility.columns(db, "downloads")
+                    val segmentBackup = QueueMigrationCompatibility.backupTable(db, "download_segments", "pm_segments_backup")
+                    val archiveBackup = QueueMigrationCompatibility.backupTable(db, "archive_items", "pm_archive_backup")
+                    if (segmentBackup) db.execSQL("DROP TABLE download_segments")
+                    if (archiveBackup) db.execSQL("DROP TABLE archive_items")
+                    db.execSQL("CREATE TABLE downloads_new (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, link TEXT NOT NULL, nodeId TEXT NOT NULL, nodeKey TEXT NOT NULL, name TEXT NOT NULL, relativePath TEXT NOT NULL, total INTEGER NOT NULL, downloaded INTEGER NOT NULL, sourceId TEXT NOT NULL DEFAULT '', saveMode TEXT NOT NULL DEFAULT 'file', packedFiles INTEGER NOT NULL DEFAULT 0, totalFiles INTEGER NOT NULL DEFAULT 0, uri TEXT, speed REAL NOT NULL DEFAULT 0.0, status TEXT NOT NULL, error TEXT)")
+                    val source = QueueMigrationCompatibility.sourceExpression(columns)
+                    val mode = QueueMigrationCompatibility.modeExpression(columns)
+                    val packed = if ("packedFiles" in columns) "packedFiles" else "0"
+                    val totalFiles = if ("totalFiles" in columns) "totalFiles" else "0"
+                    val speed = if ("speed" in columns) "speed" else "0.0"
+                    db.execSQL("INSERT INTO downloads_new (id,link,nodeId,nodeKey,name,relativePath,total,downloaded,sourceId,saveMode,packedFiles,totalFiles,uri,speed,status,error) SELECT id,link,nodeId,nodeKey,name,relativePath,total,downloaded,$source,$mode,$packed,$totalFiles,uri,$speed,status,error FROM downloads")
+                    db.execSQL("DROP TABLE downloads")
+                    db.execSQL("ALTER TABLE downloads_new RENAME TO downloads")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS download_segments (downloadId INTEGER NOT NULL, `index` INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, offset INTEGER NOT NULL, PRIMARY KEY(downloadId, `index`), FOREIGN KEY(downloadId) REFERENCES downloads(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                    db.execSQL("CREATE TABLE IF NOT EXISTS archive_items (downloadId INTEGER NOT NULL, `index` INTEGER NOT NULL, nodeId TEXT NOT NULL, nodeKey TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(downloadId, `index`), FOREIGN KEY(downloadId) REFERENCES downloads(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                    if (segmentBackup) db.execSQL("INSERT INTO download_segments SELECT * FROM pm_segments_backup")
+                    if (archiveBackup) db.execSQL("INSERT INTO archive_items SELECT * FROM pm_archive_backup")
+                    if (segmentBackup) db.execSQL("DROP TABLE pm_segments_backup")
+                    if (archiveBackup) db.execSQL("DROP TABLE pm_archive_backup")
+                } }).fallbackToDestructiveMigration(dropAllTables = true).fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true).build().also { instance = it }
         }
+    }
+}
+
+/** Pure compatibility rules kept separate so legacy Room schemas can be regression-tested without a device. */
+internal object QueueMigrationCompatibility {
+    fun columns(db: SupportSQLiteDatabase, table: String): Set<String> {
+        val result = linkedSetOf<String>()
+        db.query("PRAGMA table_info(`$table`)").use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) if (nameIndex >= 0) result += cursor.getString(nameIndex)
+        }
+        return result
+    }
+    fun sourceExpression(columns: Set<String>): String {
+        val source = if ("sourceId" in columns) "NULLIF(sourceId, '')" else null
+        val legacyFolder = if ("folderId" in columns) "NULLIF(folderId, '')" else null
+        return (listOfNotNull(source, legacyFolder).takeIf { it.isNotEmpty() }?.joinToString(prefix = "COALESCE(", postfix = ", '')") ?: "''")
+    }
+    fun modeExpression(columns: Set<String>): String = if ("saveMode" in columns) "CASE WHEN lower(saveMode) = 'zip' THEN 'zip' ELSE 'file' END" else "'file'"
+    fun backupTable(db: SupportSQLiteDatabase, table: String, backup: String): Boolean {
+        val exists = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='$table'").use { it.moveToFirst() }
+        if (exists) db.execSQL("CREATE TEMP TABLE $backup AS SELECT * FROM $table")
+        return exists
     }
 }
