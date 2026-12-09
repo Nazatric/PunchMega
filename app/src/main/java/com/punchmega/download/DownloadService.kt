@@ -61,7 +61,7 @@ class DownloadService : Service() {
                 "pause", "cancel" -> {
                     val job = synchronized(lock) { jobs[id] }; job?.cancelAndJoin()
                     dao.get(id)?.let { entry ->
-                        if (entry.status == "COMPLETED" || entry.status == "PUBLISHING") return@let
+                        if (entry.status == "COMPLETED" || (entry.status == "PUBLISHING" && intent.action == "pause")) return@let
                         if (intent.action == "cancel") { entry.uri?.let { store.delete(Uri.parse(it)) }; dao.deleteSegments(id) }
                         val updated = entry.copy(status = if (intent.action == "cancel") "CANCELLED" else "PAUSED", uri = if (intent.action == "cancel") null else entry.uri, speed = 0.0)
                         dao.update(updated)
@@ -73,6 +73,7 @@ class DownloadService : Service() {
                     val running = synchronized(lock) { jobs.values.toList() }
                     running.forEach { it.cancelAndJoin() }
                     if (intent.action == "pause_all") dao.pauseAll() else {
+                        cacheDir.listFiles()?.filter { it.name.startsWith("punchmega_zip_") && it.name.endsWith(".tmp") }?.forEach { it.delete() }
                         var after = 0L
                         while (true) {
                             val batch = dao.unfinishedPage(after)

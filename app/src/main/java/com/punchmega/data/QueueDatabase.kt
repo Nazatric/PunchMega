@@ -45,7 +45,7 @@ data class QueueSummary(val total: Int, val active: Int, val paused: Int, val do
     @Query("SELECT * FROM downloads WHERE (:filter = 'All' OR (:filter = 'Active' AND status IN ('ACTIVE','QUEUED','PUBLISHING')) OR (:filter IN ('Paused','Paused/Failed') AND status IN ('PAUSED','QUOTA')) OR (:filter = 'Done' AND status IN ('COMPLETED','CANCELLED'))) ORDER BY id DESC LIMIT :limit OFFSET :offset") fun observePage(filter: String, limit: Int, offset: Int): Flow<List<DownloadEntry>>
     @Query("UPDATE downloads SET status = 'PAUSED', speed = 0 WHERE status IN ('QUEUED','ACTIVE')") suspend fun pauseAll()
     @Query("UPDATE downloads SET status = 'QUEUED', error = NULL WHERE status IN ('PAUSED','QUOTA') AND (:failedOnly = 0 OR error IS NOT NULL)") suspend fun resumeAll(failedOnly: Boolean)
-    @Query("SELECT * FROM downloads WHERE id > :afterId AND status NOT IN ('COMPLETED','CANCELLED','PUBLISHING') ORDER BY id LIMIT 100") suspend fun unfinishedPage(afterId: Long): List<DownloadEntry>
+    @Query("SELECT * FROM downloads WHERE id > :afterId AND status NOT IN ('COMPLETED','CANCELLED') ORDER BY id LIMIT 100") suspend fun unfinishedPage(afterId: Long): List<DownloadEntry>
     @Query("DELETE FROM downloads WHERE status IN ('COMPLETED','CANCELLED')") suspend fun clearDone()
     @Query("SELECT * FROM download_segments WHERE downloadId = :id ORDER BY `index`") suspend fun segments(id: Long): List<DownloadSegment>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveSegments(items: List<DownloadSegment>)

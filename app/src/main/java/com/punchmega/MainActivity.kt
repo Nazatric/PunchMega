@@ -67,6 +67,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
 
 class MainActivity : ComponentActivity() {
     private val incoming = mutableStateOf("")
@@ -230,9 +232,28 @@ class MainActivity : ComponentActivity() {
     val summary by vm.summary.collectAsStateWithLifecycle()
     val filter by vm.downloadFilter.collectAsStateWithLifecycle()
     val page by vm.pageIndex.collectAsStateWithLifecycle()
+    var queueScrubTarget by remember { mutableIntStateOf(-1) }
+    var queueScrubOldId by remember { mutableStateOf<Long?>(null) }
+    var queueScrubChangesPage by remember { mutableStateOf(false) }
     var confirmCancel by remember { mutableStateOf(false) }
     if (confirmCancel) AlertDialog(onDismissRequest = { confirmCancel = false }, title = { Text("Cancel all downloads?") }, text = { Text("Pending files will be deleted.") }, confirmButton = { TextButton(onClick = { confirmCancel = false; vm.action("cancel_all", -1) }) { Text("Cancel all") } }, dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Keep") } })
     val queueList = rememberLazyListState()
+    val queueLogicalCount = when (filter) { "Active" -> summary.active; "Paused/Failed" -> summary.paused; "Done" -> summary.done; else -> summary.total }
+    LaunchedEffect(page, entries.firstOrNull()?.id, queueScrubTarget) {
+        val target = queueScrubTarget
+        if (target >= 0 && target / 100 == page) {
+            if (queueScrubChangesPage) snapshotFlow { entries.firstOrNull()?.id }.first { it != null && it != queueScrubOldId }
+            queueList.scrollToItem((target % 100 + 1).coerceAtMost(entries.size))
+            queueScrubTarget = -1
+        }
+    }
+    fun scrollQueueTo(index: Int) {
+        val target = index.coerceIn(0, (queueLogicalCount - 1).coerceAtLeast(0))
+        queueScrubOldId = entries.firstOrNull()?.id
+        queueScrubChangesPage = target / 100 != page
+        queueScrubTarget = target
+        vm.setPage(target / 100)
+    }
     Box(Modifier.fillMaxSize().padding(16.dp)) {
       LazyColumn(Modifier.fillMaxSize().padding(end = 24.dp), state = queueList) {
         item(key = "downloads_header") {
@@ -286,7 +307,14 @@ class MainActivity : ComponentActivity() {
             } }
         }
       }
-      ScrollControls(queueList)
+      ScrollControls(
+          queueList,
+          logicalCount = queueLogicalCount + 1,
+          logicalIndex = (page * 100 + queueList.firstVisibleItemIndex).coerceAtMost(queueLogicalCount),
+          onScrub = { scrollQueueTo((it - 1).coerceAtLeast(0)) },
+          onTop = { scrollQueueTo(0) },
+          onBottom = { scrollQueueTo((queueLogicalCount - 1).coerceAtLeast(0)) }
+      )
     }
 }
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -354,13 +382,21 @@ private fun formatSize(bytes: Long): String = when { bytes >= 1_073_741_824 -> "
     }
 }
 
-@Composable private fun BoxScope.ScrollControls(state: LazyListState) {
+@Composable private fun BoxScope.ScrollControls(
+    state: LazyListState,
+    logicalCount: Int = state.layoutInfo.totalItemsCount,
+    logicalIndex: Int = state.firstVisibleItemIndex,
+    onScrub: ((Int) -> Unit)? = null,
+    onTop: (() -> Unit)? = null,
+    onBottom: (() -> Unit)? = null
+) {
     val scope = rememberCoroutineScope()
     var visible by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var trackHeight by remember { mutableIntStateOf(0) }
     var scrubJob by remember { mutableStateOf<Job?>(null) }
-    val count = state.layoutInfo.totalItemsCount
+    val count = logicalCount
+    val currentOnScrub = rememberUpdatedState(onScrub)
     LaunchedEffect(state.isScrollInProgress, dragging) {
         if (state.isScrollInProgress || dragging) visible = true else { delay(2000); visible = false }
     }
@@ -371,18 +407,19 @@ private fun formatSize(bytes: Long): String = when { bytes >= 1_073_741_824 -> "
                 fun scrub(y: Float) {
                     if (trackHeight > 0) {
                         val index = ((y / trackHeight).coerceIn(0f, 1f) * (count - 1)).toInt()
-                        scrubJob?.cancel(); scrubJob = scope.launch { state.scrollToItem(index) }
+                        val callback = currentOnScrub.value
+                        if (callback != null) callback(index) else { scrubJob?.cancel(); scrubJob = scope.launch { state.scrollToItem(index) } }
                     }
                 }
                 detectDragGestures(onDragStart = { dragging = true; scrub(it.y) }, onDragEnd = { dragging = false }, onDragCancel = { dragging = false }) { change, _ -> scrub(change.position.y); change.consume() }
             }) {
                 val thumb = 48.dp.toPx().coerceAtMost(size.height)
-                val fraction = state.firstVisibleItemIndex.toFloat() / (count - 1).coerceAtLeast(1)
+                val fraction = logicalIndex.toFloat() / (count - 1).coerceAtLeast(1)
                 drawRoundRect(tint, topLeft = Offset(size.width - 8.dp.toPx(), (size.height - thumb) * fraction), size = Size(6.dp.toPx(), thumb), cornerRadius = CornerRadius(3.dp.toPx()))
             }
         Column(Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (state.firstVisibleItemIndex > 0) SmallFloatingActionButton(onClick = { scope.launch { state.scrollToItem(0) } }) { Icon(Icons.Default.KeyboardArrowUp, "Scroll to top") }
-            if (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index != count - 1) SmallFloatingActionButton(onClick = { scope.launch { state.scrollToItem(count - 1) } }) { Icon(Icons.Default.KeyboardArrowDown, "Scroll to bottom") }
+            if (logicalIndex > 0) SmallFloatingActionButton(onClick = { if (onTop != null) onTop() else scope.launch { state.scrollToItem(0) } }) { Icon(Icons.Default.KeyboardArrowUp, "Scroll to top") }
+            if (logicalIndex < count - 1) SmallFloatingActionButton(onClick = { if (onBottom != null) onBottom() else scope.launch { state.scrollToItem(count - 1) } }) { Icon(Icons.Default.KeyboardArrowDown, "Scroll to bottom") }
         }
     }
 }
