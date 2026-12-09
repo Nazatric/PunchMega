@@ -19,5 +19,5 @@ dependencies {
     implementation(libs.navigation.compose); implementation(libs.activity.compose); implementation(libs.lifecycle.viewmodel); implementation(libs.lifecycle.viewmodel.compose); implementation(libs.lifecycle.compose); implementation(libs.core.ktx)
     implementation(libs.room.runtime); implementation(libs.room.ktx); ksp(libs.room.compiler)
     implementation(libs.datastore); implementation(libs.serialization); implementation(libs.coroutines); implementation(libs.okhttp)
-    testImplementation(libs.junit)
+    testImplementation(libs.junit); testImplementation(libs.mockwebserver)
 }

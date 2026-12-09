@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity() {
         fun detect() { val value = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString(); clipboardLink = value?.takeIf { MegaUrlParser.parse(it) != null } }
         val listener = ClipboardManager.OnPrimaryClipChangedListener { detect() }
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) detect() }
-        clipboard.addPrimaryClipChangedListener(listener); lifecycle.addObserver(observer)
+        clipboard.addPrimaryClipChangedListener(listener); lifecycle.addObserver(observer); if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) detect()
         onDispose { clipboard.removePrimaryClipChangedListener(listener); lifecycle.removeObserver(observer) }
     }
     var text by remember { mutableStateOf(incoming) }; LaunchedEffect(incoming) { if (incoming.isNotBlank()) text = incoming }
@@ -188,7 +188,7 @@ class MainActivity : ComponentActivity() {
                 entry.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Row {
                     if (entry.status in listOf("ACTIVE", "QUEUED")) TextButton(onClick = { vm.action("pause", entry.id) }) { Text("Pause") }
-                    if (entry.status in listOf("PAUSED", "QUOTA")) TextButton(onClick = { vm.action("resume", entry.id) }) { Text("Resume") }
+                    if (entry.status in listOf("PAUSED", "QUOTA")) TextButton(onClick = { vm.action("resume", entry.id) }) { Text(if (entry.status == "PAUSED" && entry.error != null) "Retry" else "Resume") }
                     if (entry.status !in listOf("COMPLETED", "CANCELLED")) TextButton(onClick = { vm.action("cancel", entry.id) }) { Text("Cancel") }
                     if (entry.status == "COMPLETED") TextButton(onClick = {
                         val initial = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:${entry.relativePath.trimEnd('/')}")
