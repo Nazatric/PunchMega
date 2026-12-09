@@ -16,7 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, private val apiUrl: String = "https://g.api.mega.co.nz/cs") {
+class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, private val apiUrl: String = "https://g.api.mega.co.nz/cs", private val phase: (String) -> Unit = {}) {
     private val sequence = AtomicLong(System.currentTimeMillis())
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private val cache = ConcurrentHashMap<String, Pair<Long, String>>()
@@ -34,6 +34,7 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
                     DebugLogger.event("API HTTP ${response.code}")
                     if (response.code == 509 || response.code == 429) throw QuotaExceededException()
                     if (!response.isSuccessful) throw MegaApiException("Mega API HTTP ${response.code}", retryable = response.code >= 500)
+                    phase("Downloading folder index...")
                     val body = response.body ?: throw IOException("Empty API response")
                     val element = withContext(Dispatchers.Default) { json.decodeFromStream<JsonElement>(body.byteStream()) }
                     val result = element as? JsonArray ?: throw MegaApiException("Unexpected Mega API response")
@@ -104,7 +105,7 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
             val results = try { objects(chunk.map { fileCommand(it, true) }, folder) }
             catch (e: CancellationException) { throw e }
             catch (e: QuotaExceededException) { throw e }
-            catch (_: IOException) { chunk.map { file(it, folder) } }
+            catch (_: IOException) { return } // Callers fall back to individual lookups.
             chunk.zip(results).forEach { (id, obj) ->
                 obj["g"]?.jsonPrimitive?.content?.let { cache["$folder:$id"] = System.currentTimeMillis() to secureCdnUrl(it) }
             }

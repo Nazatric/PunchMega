@@ -52,6 +52,8 @@ import com.punchmega.core.mega.*
 import com.punchmega.data.*
 import com.punchmega.diagnostics.DebugLogger
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val incoming = mutableStateOf("")
@@ -97,7 +99,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun Explore(vm: AppViewModel, incoming: String) {
-    val tree by vm.tree.collectAsStateWithLifecycle(); val loading by vm.loading.collectAsStateWithLifecycle(); val error by vm.error.collectAsStateWithLifecycle(); val recent by vm.recent.collectAsStateWithLifecycle()
+    val tree by vm.tree.collectAsStateWithLifecycle(); val loading by vm.loading.collectAsStateWithLifecycle(); val phase by vm.phase.collectAsStateWithLifecycle(); val error by vm.error.collectAsStateWithLifecycle(); val recent by vm.recent.collectAsStateWithLifecycle()
     val context = LocalContext.current; val clipboard = remember { context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
     var pendingSelection by remember { mutableStateOf<Set<String>?>(null) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -134,14 +136,22 @@ class MainActivity : ComponentActivity() {
         }
         Button(onClick = { vm.load(text) }, enabled = !loading, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text("Open link") }
         clipboardLink?.let { clip -> AssistChip(onClick = { text = clip }, label = { Text("Mega link in clipboard") }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) }) }
-        if (loading) { Row { ContainedLoadingIndicator(); Text("Decrypting folder tree...", Modifier.padding(12.dp)) } }
+        if (loading) { Row { ContainedLoadingIndicator(); Text(phase, Modifier.padding(12.dp)) } }
         error?.let { message -> Row { Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error); TextButton(onClick = { vm.load(text) }) { Text("Retry") } } }
         if (tree == null) {
             Text("Recent links", style = MaterialTheme.typography.titleMedium)
             LazyColumn { items(recent.distinctBy { it.link }, key = { "recent_${it.link}" }) { item -> Text(item.link, Modifier.fillMaxWidth().clickable { text = item.link; vm.load(text) }.padding(vertical = 12.dp), maxLines = 2) } }
         } else {
             val t = tree!!; val visible = if (node?.folder == true) t.children(node.id) else listOfNotNull(node)
-            val filtered = visible.filter { it.name.contains(query, ignoreCase = true) }.let { list -> when (sort) { "Size" -> list.sortedByDescending { if (it.folder) t.filesBelow(it.id).sumOf { f -> f.size } else it.size }; "Type" -> list.sortedWith(compareByDescending<MegaNode> { it.folder }.thenBy { it.name.lowercase() }); else -> list.sortedBy { it.name.lowercase() } } }
+            val filtered by produceState(initialValue = emptyList<MegaNode>(), t, current, query, sort) {
+                value = withContext(Dispatchers.Default) {
+                    visible.filter { it.name.contains(query, ignoreCase = true) }.let { list -> when (sort) {
+                        "Size" -> list.sortedByDescending { t.recursiveSize(it.id) }
+                        "Type" -> list.sortedWith(compareByDescending<MegaNode> { it.folder }.thenBy { it.name.lowercase() })
+                        else -> list.sortedBy { it.name.lowercase() }
+                    } }
+                }
+            }
             val crumbs = remember(current, t) {
                 val path = mutableListOf<MegaNode>(); var cursor = t.nodes.firstOrNull { it.id == current }; val seen = mutableSetOf<String>()
                 while (cursor != null && seen.add(cursor.id)) {
@@ -161,15 +171,13 @@ class MainActivity : ComponentActivity() {
             ConnectedChoices(listOf("Name", "Size", "Type"), sort) { sort = it }
             LazyColumn(Modifier.weight(1f)) {
                 items(filtered.distinctBy { it.id }, key = { "node_${if (it.folder) "folder" else "file"}_${it.id}" }) { item ->
-                    val files = if (item.folder) t.filesBelow(item.id) else listOf(item)
-                    ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(if (item.folder) "${t.children(item.id).size} items · ${formatSize(files.sumOf { it.size })}" else formatSize(item.size), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(if (item.folder) "${t.children(item.id).size} items · ${formatSize(t.recursiveSize(item.id))}" else formatSize(item.size), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { Icon(if (item.folder) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
                         trailingContent = { Row { Checkbox(item.id in selected, { selected = if (it) selected + item.id else selected - item.id }); IconButton(onClick = { enqueue(setOf(item.id)) }) { Icon(Icons.Default.Download, "Download") } } },
                         modifier = Modifier.clickable(enabled = item.folder) { current = item.id })
                 }
             }
-            val all = t.filesBelow(t.rootId)
-            Text("${all.size} files · ${formatSize(all.sumOf { it.size })}", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text("${t.fileCount(t.rootId)} files · ${formatSize(t.recursiveSize(t.rootId))}", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             Box {
                 SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected) }) { Text(if (selected.isEmpty()) "Download All" else "Download (${selected.size})", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -185,8 +193,36 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Downloads(vm: AppViewModel) {
     val context = LocalContext.current
     val entries by vm.downloads.collectAsStateWithLifecycle()
+    val summary by vm.summary.collectAsStateWithLifecycle()
+    val filter by vm.downloadFilter.collectAsStateWithLifecycle()
+    val page by vm.pageIndex.collectAsStateWithLifecycle()
+    var confirmCancel by remember { mutableStateOf(false) }
+    if (confirmCancel) AlertDialog(onDismissRequest = { confirmCancel = false }, title = { Text("Cancel all downloads?") }, text = { Text("Pending files will be deleted.") }, confirmButton = { TextButton(onClick = { confirmCancel = false; vm.action("cancel_all", -1) }) { Text("Cancel all") } }, dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Keep") } })
     LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
-        item(key = "downloads_header") { Text("Downloads", style = MaterialTheme.typography.headlineMedium) }
+        item(key = "downloads_header") {
+            Text("Downloads", style = MaterialTheme.typography.headlineMedium)
+            if (summary.total > 0) {
+                Text("${summary.active} active · ${summary.completed}/${summary.total} done · ${"%.2f".format(summary.speed / 1048576)} MB/s", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                LinearProgressIndicator(progress = { if (summary.bytes > 0) (summary.downloaded.toFloat() / summary.bytes).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth())
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton(onClick = { vm.action("pause_all", -1) }) { Text("Pause all", maxLines = 1, softWrap = false) }
+                    TextButton(onClick = { vm.action("resume_all", -1) }) { Text("Resume all", maxLines = 1, softWrap = false) }
+                    if (summary.paused > 0) TextButton(onClick = { vm.action("retry_failed", -1) }) { Text("Retry failed", maxLines = 1, softWrap = false) }
+                    TextButton(onClick = { confirmCancel = true }) { Text("Cancel all", maxLines = 1, softWrap = false) }
+                    TextButton(onClick = { vm.clearDone() }) { Text("Clear done", maxLines = 1, softWrap = false) }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("All" to summary.total, "Active" to summary.active, "Paused" to summary.paused, "Done" to summary.done).forEach { (name, count) ->
+                        FilterChip(selected = filter == name, onClick = { vm.setFilter(name) }, label = { Text("$name ($count)", maxLines = 1, softWrap = false) })
+                    }
+                }
+                Row {
+                    TextButton(enabled = page > 0, onClick = { vm.setPage(page - 1) }) { Text("Previous") }
+                    Text("Page ${page + 1}", Modifier.padding(top = 12.dp))
+                    TextButton(enabled = entries.size == 100, onClick = { vm.setPage(page + 1) }) { Text("Next") }
+                }
+            }
+        }
         items(entries.distinctBy { it.id }, key = { "download_${it.id}" }) { entry ->
             Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { Column(Modifier.padding(16.dp)) {
                 Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Text("${entry.status} · ${formatSize(entry.downloaded)} / ${formatSize(entry.total)}")

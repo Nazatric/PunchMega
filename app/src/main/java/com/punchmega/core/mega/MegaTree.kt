@@ -13,7 +13,24 @@ data class MegaNode(val id: String, val parent: String?, val folder: Boolean, va
 data class MegaTree(val link: MegaLink, val nodes: List<MegaNode>, val rootId: String) {
     private val byParent = nodes.groupBy { it.parent }
     private val byId = nodes.associateBy { it.id }
+    private val aggregate: Map<String, Pair<Int, Long>> = run {
+        val remaining = nodes.associate { it.id to byParent[it.id].orEmpty().size }.toMutableMap()
+        val totals = nodes.associate { it.id to if (it.folder) (0 to 0L) else (1 to it.size) }.toMutableMap()
+        val ready = java.util.ArrayDeque<String>()
+        remaining.filterValues { it == 0 }.keys.forEach { ready.add(it) }
+        while (ready.isNotEmpty()) {
+            val id = ready.removeFirst(); val parent = byId[id]?.parent ?: continue
+            if (parent !in remaining) continue
+            val child = totals.getValue(id); val old = totals.getValue(parent)
+            totals[parent] = (old.first + child.first) to (old.second + child.second)
+            val left = remaining.getValue(parent) - 1; remaining[parent] = left
+            if (left == 0) ready.add(parent)
+        }
+        totals
+    }
     fun children(id: String) = byParent[id].orEmpty()
+    fun fileCount(id: String) = aggregate[id]?.first ?: 0
+    fun recursiveSize(id: String) = aggregate[id]?.second ?: 0L
     fun filesBelow(id: String): List<MegaNode> {
         val result = mutableListOf<MegaNode>()
         val visited = mutableSetOf<String>()
@@ -29,7 +46,7 @@ data class MegaTree(val link: MegaLink, val nodes: List<MegaNode>, val rootId: S
         return result
     }
 }
-class MegaTreeResolver(private val api: MegaApi = MegaApi()) {
+class MegaTreeResolver(private val api: MegaApi = MegaApi(), private val phase: (String) -> Unit = {}) {
     suspend fun resolve(link: MegaLink): MegaTree = withContext(Dispatchers.IO) {
         if (!link.isFolder) {
             val raw = MegaCrypto.decode(link.key)
@@ -39,7 +56,9 @@ class MegaTreeResolver(private val api: MegaApi = MegaApi()) {
             val size = metadata.getValue("s").jsonPrimitive.long
             MegaTree(link, listOf(MegaNode(link.id, null, false, name, size, link.key)), link.id)
         } else {
-            decodeFolder(link, api.folder(link.id)) { DebugLogger.event(it) }
+            val items = api.folder(link.id)
+            phase("Decrypting ${items.size} items...")
+            decodeFolder(link, items) { DebugLogger.event(it) }
         }
     }
     companion object {

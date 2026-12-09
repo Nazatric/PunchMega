@@ -32,6 +32,8 @@ class DownloadService : Service() {
     private var latestStartId = 0
     private var slots = Semaphore(2)
     private var configured = false
+    @Volatile private var transportPaused = false
+    private val transportFailures = java.util.concurrent.atomic.AtomicInteger(0)
     private var threadsPerFile = 4
     private val api = MegaApi()
     private val dao by lazy { QueueDatabase.get(this).queue() }
@@ -64,7 +66,31 @@ class DownloadService : Service() {
                         if (intent.action == "pause") showRecovery(updated) else getSystemService(NotificationManager::class.java).cancel((id + 100).toInt())
                     }
                 }
+                "pause_all", "cancel_all" -> {
+                    transportPaused = true
+                    val running = synchronized(lock) { jobs.values.toList() }
+                    running.forEach { it.cancelAndJoin() }
+                    if (intent.action == "pause_all") dao.pauseAll() else {
+                        var after = 0L
+                        while (true) {
+                            val batch = dao.unfinishedPage(after)
+                            if (batch.isEmpty()) break
+                            for (entry in batch) {
+                                after = entry.id
+                                try {
+                                    entry.uri?.let { store.delete(Uri.parse(it)) }; dao.deleteSegments(entry.id)
+                                    dao.update(entry.copy(status = "CANCELLED", uri = null, speed = 0.0))
+                                } catch (e: Exception) { dao.update(entry.copy(status = "PAUSED", error = e.message ?: "Could not cancel")) }
+                            }
+                        }
+                    }
+                }
+                "resume_all", "retry_failed" -> {
+                    transportPaused = false; transportFailures.set(0)
+                    dao.resumeAll(intent.action == "retry_failed")
+                }
                 "resume" -> dao.get(id)?.let {
+                    transportPaused = false; transportFailures.set(0)
                     if (it.status !in listOf("COMPLETED", "CANCELLED")) dao.update(it.copy(status = if (it.status == "PUBLISHING") "PUBLISHING" else "QUEUED", error = null))
                     getSystemService(NotificationManager::class.java).cancel((id + 100).toInt())
                 }
@@ -84,15 +110,33 @@ class DownloadService : Service() {
             threadsPerFile = if (settings.threads == 0) Runtime.getRuntime().availableProcessors().coerceIn(4, 12) else settings.threads
             slots = Semaphore(files); configured = true
         }
-        val pending = dao.pending()
+        if (transportPaused) return
+        val pending = dao.pending().filter { synchronized(lock) { !jobs.containsKey(it.id) } }
+        val prefetch = pending.mapNotNull { entry ->
+            val link = MegaUrlParser.parse(entry.link)
+            if (link?.isFolder == true) link.id to entry.nodeId else null
+        }.groupBy({ it.first }, { it.second }).filterValues { it.size > 1 }.mapValues { (folder, handles) ->
+            scope.async {
+                try { api.prefetch(folder, handles) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { DebugLogger.event("Batch lookup failed: ${e.javaClass.simpleName}: ${e.message}") }
+            }
+        }
         val toStart = mutableListOf<Job>()
         synchronized(lock) {
             for (entry in pending) {
                 if (!jobs.containsKey(entry.id)) {
                     val job = scope.launch(start = CoroutineStart.LAZY) {
-                        try { slots.withPermit { transfer(entry.id) } } finally {
-                            synchronized(lock) { jobs.remove(entry.id) }
-                            stopIfIdle()
+                        try { slots.withPermit {
+                            val link = MegaUrlParser.parse(entry.link)
+                            if (link?.isFolder == true) prefetch[link.id]?.await()
+                            transfer(entry.id)
+                        } } finally {
+                            synchronized(lock) { jobs.remove(entry.id); activeCommands++ }
+                            scope.launch {
+                                try { commandMutex.withLock { schedule() } }
+                                finally { synchronized(lock) { activeCommands-- }; stopIfIdle() }
+                            }
                         }
                     }
                     jobs[entry.id] = job
@@ -114,12 +158,12 @@ class DownloadService : Service() {
                 store.publish(Uri.parse(saved)); dao.update(entry.copy(status = "COMPLETED", downloaded = entry.total)); return
             }
             entry = entry.copy(status = "ACTIVE", error = null); dao.update(entry)
+            val link = MegaUrlParser.parse(entry.link) ?: error("Invalid saved link")
+            val url = if (entry.total > 0) api.cdn(entry.nodeId, if (link.isFolder) link.id else null) else null
             val uri = entry.uri?.let(Uri::parse) ?: store.create(entry.name, entry.relativePath).also {
                 entry = entry.copy(uri = it.toString()); dao.update(entry); DebugLogger.event("Created pending MediaStore uri=$it")
             }
-            val link = MegaUrlParser.parse(entry.link) ?: error("Invalid saved link")
-            if (entry.total > 0) {
-                val url = api.cdn(entry.nodeId, if (link.isFolder) link.id else null)
+            if (url != null) {
                 val key = MegaCrypto.unpack(MegaCrypto.decode(entry.nodeKey))
                 val pfd = contentResolver.openFileDescriptor(uri, "rw") ?: error("Cannot open pending download")
                 android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { stream -> stream.channel.use { channel ->
@@ -188,7 +232,7 @@ class DownloadService : Service() {
 
             }
             entry = entry.copy(status = "PUBLISHING", downloaded = entry.total); dao.update(entry)
-            store.publish(uri); dao.update(entry.copy(status = "COMPLETED")); dao.deleteSegments(id); DebugLogger.event("Download $id published uri=$uri")
+            store.publish(uri); dao.update(entry.copy(status = "COMPLETED")); transportFailures.set(0); dao.deleteSegments(id); DebugLogger.event("Download $id published uri=$uri")
         } catch (e: CancellationException) {
             DebugLogger.event("Download $id interrupted")
             withContext(NonCancellable) { dao.update(entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else "PAUSED", speed = 0.0)) }
@@ -199,19 +243,29 @@ class DownloadService : Service() {
             dao.update(entry)
             showRecovery(entry)
             if (e is QuotaExceededException) pauseOtherTransfersForQuota(id)
+            else if (e is java.io.IOException && e !is MegaApiException && transportFailures.incrementAndGet() >= 5) pauseForTransport(id)
         }
     }
     private fun pauseOtherTransfersForQuota(excludedId: Long) {
+        pauseAllForFailure(excludedId, "QUOTA", QuotaExceededException().message ?: "Quota reached")
+    }
+    private fun pauseForTransport(excludedId: Long) {
+        pauseAllForFailure(excludedId, "PAUSED", "Connection failed repeatedly. Check your network, then tap Resume.")
+    }
+    private fun pauseAllForFailure(excludedId: Long, status: String, reason: String) {
+        transportPaused = true
         synchronized(lock) { activeCommands++ }
         scope.launch {
             try {
                 commandMutex.withLock {
+                    dao.pauseQueued(status, reason)
+                    dao.get(excludedId)?.let { item -> if (item.status !in listOf("COMPLETED", "CANCELLED", "PUBLISHING")) dao.update(item.copy(status = status, speed = 0.0, error = reason)) }
                     val others = synchronized(lock) { jobs.filterKeys { it != excludedId }.toList() }
                     others.forEach { (_, job) -> job.cancelAndJoin() }
                     others.forEach { (id, _) ->
                         dao.get(id)?.let { item ->
                             if (item.status !in listOf("COMPLETED", "CANCELLED", "PUBLISHING")) {
-                                val paused = item.copy(status = "QUOTA", speed = 0.0, error = QuotaExceededException().message)
+                                val paused = item.copy(status = status, speed = 0.0, error = reason)
                                 dao.update(paused); showRecovery(paused)
                             }
                         }

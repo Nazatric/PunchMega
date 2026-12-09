@@ -12,6 +12,7 @@ import com.punchmega.diagnostics.DebugLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,20 +21,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = QueueDatabase.get(app).queue()
     val settings = SettingsRepository(app)
     val prefs = settings.data.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), Settings())
-    val downloads = dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val page = MutableStateFlow(0)
+    private val filter = MutableStateFlow("All")
+    val pageIndex = page.asStateFlow(); val downloadFilter = filter.asStateFlow()
+    val summary = dao.summary().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), QueueSummary(0, 0, 0, 0, 0, 0.0, 0, 0))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val downloads = combine(page, filter) { p, f -> p to f }.flatMapLatest { (p, f) -> dao.observePage(f, 100, p * 100) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    fun setFilter(value: String) { filter.value = value; page.value = 0 }
+    fun setPage(value: Int) { page.value = value.coerceAtLeast(0) }
+    fun clearDone() { viewModelScope.launch(Dispatchers.IO + handler) { dao.clearDone(); page.value = 0 } }
     val recent = dao.recent().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val _tree = MutableStateFlow<MegaTree?>(null); val tree = _tree.asStateFlow()
     private val _loading = MutableStateFlow(false); val loading = _loading.asStateFlow()
+    private val _phase = MutableStateFlow(""); val phase = _phase.asStateFlow()
     private val _error = MutableStateFlow<String?>(null); val error = _error.asStateFlow()
     private val handler = CoroutineExceptionHandler { _, error -> _error.value = error.message ?: "Unexpected error" }
     fun load(text: String) {
         DebugLogger.event("Link input length=${text.length}")
         val link = MegaUrlParser.parse(text) ?: run { DebugLogger.event("Link parsing failed"); _error.value = "Enter a valid public Mega link"; return }
         viewModelScope.launch(handler) {
-            _loading.value = true; _error.value = null
+            _loading.value = true; _error.value = null; _phase.value = "Connecting to Mega..."
             try {
                 withContext(Dispatchers.IO) { DebugLogger.event("Link parsed type=${if (link.isFolder) "folder" else "file"} id=${link.id} keyBytes=${runCatching { MegaCrypto.decode(link.key).size }.getOrDefault(-1)}") }
-                _tree.value = MegaTreeResolver().resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
+                _tree.value = MegaTreeResolver(MegaApi(phase = { _phase.value = it }), phase = { _phase.value = it }).resolve(link); withContext(Dispatchers.IO) { dao.remember(RecentLink(link.original, System.currentTimeMillis())) } }
             catch (e: CancellationException) { throw e }
             catch (e: Throwable) { DebugLogger.event("Browse failed: ${e.javaClass.simpleName}"); _tree.value = null; _error.value = e.message ?: "Could not open link" }
             finally { _loading.value = false }

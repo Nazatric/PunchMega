@@ -22,13 +22,21 @@ data class DownloadEntry(
 data class RecentLink(@PrimaryKey val link: String, val timestamp: Long)
 @Entity(tableName = "download_segments", primaryKeys = ["downloadId", "index"], foreignKeys = [ForeignKey(entity = DownloadEntry::class, parentColumns = ["id"], childColumns = ["downloadId"], onDelete = ForeignKey.CASCADE)])
 data class DownloadSegment(val downloadId: Long, val index: Int, val start: Long, val end: Long, val offset: Long)
+data class QueueSummary(val total: Int, val active: Int, val paused: Int, val done: Int, val completed: Int, val speed: Double, val downloaded: Long, val bytes: Long)
 @Dao interface QueueDao {
+    @Query("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN status IN ('ACTIVE','QUEUED') THEN 1 ELSE 0 END),0) AS active, COALESCE(SUM(CASE WHEN status IN ('PAUSED','QUOTA') THEN 1 ELSE 0 END),0) AS paused, COALESCE(SUM(CASE WHEN status IN ('COMPLETED','CANCELLED') THEN 1 ELSE 0 END),0) AS done, COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END),0) AS completed, COALESCE(SUM(CASE WHEN status = 'ACTIVE' THEN speed ELSE 0 END),0) AS speed, COALESCE(SUM(downloaded),0) AS downloaded, COALESCE(SUM(total),0) AS bytes FROM downloads") fun summary(): Flow<QueueSummary>
+    @Query("SELECT * FROM downloads WHERE (:filter = 'All' OR (:filter = 'Active' AND status IN ('ACTIVE','QUEUED','PUBLISHING')) OR (:filter = 'Paused' AND status IN ('PAUSED','QUOTA')) OR (:filter = 'Done' AND status IN ('COMPLETED','CANCELLED'))) ORDER BY id DESC LIMIT :limit OFFSET :offset") fun observePage(filter: String, limit: Int, offset: Int): Flow<List<DownloadEntry>>
+    @Query("UPDATE downloads SET status = 'PAUSED', speed = 0 WHERE status IN ('QUEUED','ACTIVE')") suspend fun pauseAll()
+    @Query("UPDATE downloads SET status = 'QUEUED', error = NULL WHERE status IN ('PAUSED','QUOTA') AND (:failedOnly = 0 OR error IS NOT NULL)") suspend fun resumeAll(failedOnly: Boolean)
+    @Query("SELECT * FROM downloads WHERE id > :afterId AND status NOT IN ('COMPLETED','CANCELLED','PUBLISHING') ORDER BY id LIMIT 100") suspend fun unfinishedPage(afterId: Long): List<DownloadEntry>
+    @Query("DELETE FROM downloads WHERE status IN ('COMPLETED','CANCELLED')") suspend fun clearDone()
     @Query("SELECT * FROM download_segments WHERE downloadId = :id ORDER BY `index`") suspend fun segments(id: Long): List<DownloadSegment>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveSegments(items: List<DownloadSegment>)
     @Query("DELETE FROM download_segments WHERE downloadId = :id") suspend fun deleteSegments(id: Long)
     @Query("SELECT * FROM downloads ORDER BY id DESC") fun observe(): Flow<List<DownloadEntry>>
     @Query("SELECT * FROM downloads WHERE id = :id") suspend fun get(id: Long): DownloadEntry?
-    @Query("SELECT * FROM downloads WHERE status IN ('QUEUED','ACTIVE','PUBLISHING') ORDER BY id") suspend fun pending(): List<DownloadEntry>
+    @Query("SELECT * FROM downloads WHERE status IN ('QUEUED','ACTIVE','PUBLISHING') ORDER BY id LIMIT 50") suspend fun pending(): List<DownloadEntry>
+    @Query("UPDATE downloads SET status = :status, error = :reason, speed = 0 WHERE status = 'QUEUED'") suspend fun pauseQueued(status: String, reason: String)
     @Insert suspend fun insert(item: DownloadEntry): Long
     @Query("SELECT COUNT(*) FROM downloads WHERE sourceId = :source AND nodeId = :node AND saveMode = :mode AND status IN ('QUEUED','ACTIVE','PAUSED','QUOTA','PUBLISHING')")
     suspend fun pendingDuplicates(source: String, node: String, mode: String): Int
