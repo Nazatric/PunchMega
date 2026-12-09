@@ -35,6 +35,65 @@ jobs:
           name: PunchMega-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+      - name: Prepare release signing
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo 'Keystore configured, but a required signing secret is missing.' | tee -a ci-build.log
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo 'signed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'signed=false' >> "$GITHUB_OUTPUT"
+            echo 'Release APKs are unsigned; configure the four signing secrets to enable signing.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build release APKs
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease --stacktrace 2>&1 | tee -a ci-build.log
+      - name: Verify release APKs
+        shell: bash
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          for abi in arm32 arm64 universal; do
+            matches=(app/build/outputs/apk/release/PunchMega-v*-$abi-release.apk)
+            if [ "${#matches[@]}" -ne 1 ] || [ ! -s "${matches[0]}" ]; then
+              echo "Missing $abi release APK" | tee -a ci-build.log; exit 1
+            fi
+            if [ "$SIGNED" = true ]; then "$APKSIGNER" verify --verbose "${matches[0]}" 2>&1 | tee -a ci-build.log; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.signed == 'true'
+        with:
+          name: PunchMega-signed-release-apks
+          path: app/build/outputs/apk/release/PunchMega-v*-release.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.signed == 'false'
+        with:
+          name: PunchMega-unsigned-release-apks
+          path: app/build/outputs/apk/release/PunchMega-v*-release.apk
+          if-no-files-found: error
+      - name: Remove release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-keystore.jks"
       - name: Publish failure log to GitHub Issue
         if: failure()
         env:
