@@ -26,6 +26,11 @@ data class RecentLink(@PrimaryKey val link: String, val timestamp: Long)
 data class DownloadSegment(val downloadId: Long, val index: Int, val start: Long, val end: Long, val offset: Long)
 @Entity(tableName = "archive_items", primaryKeys = ["downloadId", "index"], foreignKeys = [ForeignKey(entity = DownloadEntry::class, parentColumns = ["id"], childColumns = ["downloadId"], onDelete = ForeignKey.CASCADE)])
 data class ArchiveItem(val downloadId: Long, val index: Int, val nodeId: String, val nodeKey: String, val path: String, val size: Long)
+object QueueIdentity {
+    fun lazy(section: String, id: String) = "${section}_$id"
+    fun pendingKey(item: DownloadEntry) = "${item.sourceId}:${item.nodeId}:${item.saveMode}"
+    fun distinctPending(items: List<DownloadEntry>) = items.distinctBy(::pendingKey)
+}
 data class QueueSummary(val total: Int, val active: Int, val paused: Int, val done: Int, val completed: Int, val speed: Double, val downloaded: Long, val bytes: Long)
 @Dao interface QueueDao {
     @Insert suspend fun insertArchiveItems(items: List<ArchiveItem>)
@@ -54,7 +59,7 @@ data class QueueSummary(val total: Int, val active: Int, val paused: Int, val do
     suspend fun pendingDuplicates(source: String, node: String, mode: String): Int
     @Transaction suspend fun insertUnique(items: List<DownloadEntry>): Int {
         var inserted = 0
-        for (item in items) if (pendingDuplicates(item.sourceId, item.nodeId, item.saveMode) == 0) { insert(item); inserted++ }
+        for (item in QueueIdentity.distinctPending(items)) if (pendingDuplicates(item.sourceId, item.nodeId, item.saveMode) == 0) { insert(item); inserted++ }
         return inserted
     }
     @Update suspend fun update(item: DownloadEntry)

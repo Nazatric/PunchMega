@@ -13,24 +13,26 @@ data class MegaNode(val id: String, val parent: String?, val folder: Boolean, va
 data class MegaTree(val link: MegaLink, val nodes: List<MegaNode>, val rootId: String) {
     private val byParent = nodes.groupBy { it.parent }
     private val byId = nodes.associateBy { it.id }
-    private val aggregate: Map<String, Pair<Int, Long>> = run {
+    private val aggregate: Map<String, Triple<Int, Long, Int>> = run {
         val remaining = nodes.associate { it.id to byParent[it.id].orEmpty().size }.toMutableMap()
-        val totals = nodes.associate { it.id to if (it.folder) (0 to 0L) else (1 to it.size) }.toMutableMap()
+        val totals = nodes.associate { it.id to if (it.folder) Triple(0, 0L, 0) else Triple(1, it.size, 0) }.toMutableMap()
         val ready = java.util.ArrayDeque<String>()
         remaining.filterValues { it == 0 }.keys.forEach { ready.add(it) }
         while (ready.isNotEmpty()) {
             val id = ready.removeFirst(); val parent = byId[id]?.parent ?: continue
             if (parent !in remaining) continue
             val child = totals.getValue(id); val old = totals.getValue(parent)
-            totals[parent] = (old.first + child.first) to (old.second + child.second)
+            totals[parent] = Triple(old.first + child.first, old.second + child.second, old.third + child.third + if (byId[id]?.folder == true) 1 else 0)
             val left = remaining.getValue(parent) - 1; remaining[parent] = left
             if (left == 0) ready.add(parent)
         }
         totals
     }
     fun children(id: String) = byParent[id].orEmpty()
+    fun node(id: String?) = id?.let(byId::get)
     fun fileCount(id: String) = aggregate[id]?.first ?: 0
     fun recursiveSize(id: String) = aggregate[id]?.second ?: 0L
+    fun folderCount(id: String) = aggregate[id]?.third ?: 0
     fun filesBelow(id: String): List<MegaNode> {
         val result = mutableListOf<MegaNode>()
         val visited = mutableSetOf<String>()
@@ -58,7 +60,7 @@ class MegaTreeResolver(private val api: MegaApi = MegaApi(), private val phase: 
         } else {
             val items = api.folder(link.id)
             phase("Decrypting ${items.size} items...")
-            decodeFolder(link, items) { DebugLogger.event(it) }
+            withContext(Dispatchers.Default) { decodeFolder(link, items) { DebugLogger.event(it) } }
         }
     }
     companion object {

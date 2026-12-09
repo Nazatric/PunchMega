@@ -10,7 +10,7 @@ class DownloadStore(private val context: Context) {
     fun create(name: String, relativePath: String): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, SavePathSanitizer.component(name))
-            put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.Downloads.MIME_TYPE, if (name.endsWith(".zip", ignoreCase = true)) "application/zip" else "application/octet-stream")
             put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }

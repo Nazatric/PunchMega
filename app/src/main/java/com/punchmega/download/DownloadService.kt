@@ -39,9 +39,11 @@ class DownloadService : Service() {
     private val dao by lazy { QueueDatabase.get(this).queue() }
     private val store by lazy { DownloadStore(this) }
     private lateinit var wakeLock: PowerManager.WakeLock
+    private lateinit var cacheCleanup: Deferred<Unit>
     override fun onCreate() {
         super.onCreate()
         DebugLogger.event("Download service created")
+        cacheCleanup = scope.async { cacheDir.listFiles()?.filter { it.name.startsWith("punchmega_zip_") && it.name.endsWith(".tmp") }?.forEach { it.delete() }; Unit }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PunchMega:downloads")
@@ -104,6 +106,7 @@ class DownloadService : Service() {
         return START_REDELIVER_INTENT
     }
     private suspend fun schedule() {
+        cacheCleanup.await()
         if (!configured) {
             val settings = SettingsRepository(this).data.first()
             val files = if (settings.concurrency == 0) Runtime.getRuntime().availableProcessors().coerceIn(1, 4) else settings.concurrency.coerceIn(1, 4)

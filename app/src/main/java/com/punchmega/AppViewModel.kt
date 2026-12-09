@@ -61,10 +61,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             for (file in files) {
                 val key = file.rawKey ?: continue
                 val parts = mutableListOf<String>()
-                var parent = tree.nodes.firstOrNull { it.id == file.parent }
+                var parent = tree.node(file.parent)
                 val seen = mutableSetOf<String>()
                 while (parent != null && parent.id != root?.id && seen.add(parent.id)) {
-                    parts.add(parent.name); val parentId = parent.parent; parent = tree.nodes.firstOrNull { it.id == parentId }
+                    parts.add(parent.name); val parentId = parent.parent; parent = tree.node(parentId)
                 }
                 val directory = SavePathSanitizer.directory(if (tree.link.isFolder) root?.name else null, tree.link.original, parts.reversed())
                 queue.add(DownloadEntry(link = tree.link.original, nodeId = file.id, nodeKey = key, name = file.name, relativePath = directory, total = file.size, sourceId = tree.link.id))
@@ -81,13 +81,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val readable = files.filter { it.rawKey != null }
             if (readable.size != files.size) _error.value = "Some files could not be decrypted and will not be included."
             if (readable.isEmpty()) { _error.value = "No readable files to archive."; return@launch }
-            val byId = tree.nodes.associateBy { it.id }
-            val root = tree.nodes.firstOrNull { it.folder && (it.parent == null || it.parent !in byId) }
+            val root = tree.node(tree.rootId)
             val names = mutableSetOf<String>()
             val items = readable.mapIndexed { index, file ->
-                val parts = mutableListOf<String>(); var parent = byId[file.parent]; val seen = mutableSetOf<String>()
+                val parts = mutableListOf<String>(); var parent = tree.node(file.parent); val seen = mutableSetOf<String>()
                 while (parent != null && parent.id != root?.id && seen.add(parent.id)) {
-                    parts.add(SavePathSanitizer.component(parent.name)); parent = byId[parent.parent]
+                    parts.add(SavePathSanitizer.component(parent.name)); parent = tree.node(parent.parent)
                 }
                 val directory = parts.asReversed().joinToString("/").let { if (it.isEmpty()) "" else "$it/" }
                 val base = SavePathSanitizer.component(file.name)
@@ -96,7 +95,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ArchiveItem(0, index, file.id, file.rawKey!!, path, file.size)
             }
             val rootName = SavePathSanitizer.rootName(if (tree.link.isFolder) root?.name else null, tree.link.original)
-            val zipBase = buildString { rootName.codePoints().limit(59).forEach { appendCodePoint(it) } }
+            val zipBase = buildString { rootName.codePoints().limit(76).forEach { appendCodePoint(it) } }
             val name = zipBase + ".zip"
             val queue = DownloadEntry(link = tree.link.original, nodeId = tree.rootId, nodeKey = "", name = name, relativePath = "Download/PunchMega/", total = readable.sumOf { it.size }, sourceId = tree.link.id, saveMode = "zip", totalFiles = readable.size)
             if (dao.insertArchive(queue, items) != 0L) startService(null, -1) else _error.value = "This archive is already in the queue."

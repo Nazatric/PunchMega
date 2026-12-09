@@ -12,7 +12,7 @@ class ZipArchiveWriterTest {
         ZipArchiveWriter(output).use { writer -> files.forEach { (name, bytes) -> writer.add(name, ByteArrayInputStream(bytes), bytes.size.toLong()) } }
         val result = mutableMapOf<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(output.toByteArray())).use { input ->
-            while (true) { val entry = input.nextEntry ?: break; result[entry.name] = input.readBytes(); input.closeEntry() }
+            while (true) { val entry = input.nextEntry ?: break; assertEquals(java.util.zip.ZipEntry.DEFLATED, entry.method); result[entry.name] = input.readBytes(); input.closeEntry() }
         }
         assertEquals(files.keys, result.keys)
         files.forEach { (name, bytes) -> assertArrayEquals(bytes, result[name]) }

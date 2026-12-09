@@ -5,6 +5,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
@@ -18,12 +19,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -31,6 +36,12 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -53,6 +64,8 @@ import com.punchmega.data.*
 import com.punchmega.diagnostics.DebugLogger
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
@@ -128,7 +141,7 @@ class MainActivity : ComponentActivity() {
     var current by remember(tree) { mutableStateOf(tree?.rootId) }
     var selected by remember(tree) { mutableStateOf(emptySet<String>()) }
     var query by remember { mutableStateOf("") }; var sort by remember { mutableStateOf("Name") }; var menu by remember { mutableStateOf(false) }
-    val node = tree?.nodes?.firstOrNull { it.id == current }
+    val node = tree?.node(current)
     BackHandler(enabled = tree != null && current != tree?.rootId) { current = node?.parent ?: tree?.rootId }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -142,12 +155,12 @@ class MainActivity : ComponentActivity() {
         error?.let { message -> Row { Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error); TextButton(onClick = { vm.load(text) }) { Text("Retry") } } }
         if (tree == null) {
             Text("Recent links", style = MaterialTheme.typography.titleMedium)
-            LazyColumn { items(recent.distinctBy { it.link }, key = { "recent_${it.link}" }) { item -> Text(item.link, Modifier.fillMaxWidth().clickable { text = item.link; vm.load(text) }.padding(vertical = 12.dp), maxLines = 2) } }
+            LazyColumn { items(recent.distinctBy { it.link }, key = { QueueIdentity.lazy("recent", it.link) }) { item -> Text(item.link, Modifier.fillMaxWidth().clickable { text = item.link; vm.load(text) }.padding(vertical = 12.dp), maxLines = 2) } }
         } else {
             val t = tree!!; val visible = if (node?.folder == true) t.children(node.id) else listOfNotNull(node)
             val filtered by produceState(initialValue = emptyList<MegaNode>(), t, current, query, sort) {
                 value = withContext(Dispatchers.Default) {
-                    visible.filter { it.name.contains(query, ignoreCase = true) }.let { list -> when (sort) {
+                    visible.distinctBy { it.id }.filter { it.name.contains(query, ignoreCase = true) }.let { list -> when (sort) {
                         "Size" -> list.sortedByDescending { t.recursiveSize(it.id) }
                         "Type" -> list.sortedWith(compareByDescending<MegaNode> { it.folder }.thenBy { it.name.lowercase() })
                         else -> list.sortedBy { it.name.lowercase() }
@@ -155,11 +168,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val crumbs = remember(current, t) {
-                val path = mutableListOf<MegaNode>(); var cursor = t.nodes.firstOrNull { it.id == current }; val seen = mutableSetOf<String>()
+                val path = mutableListOf<MegaNode>(); var cursor = t.node(current); val seen = mutableSetOf<String>()
                 while (cursor != null && seen.add(cursor.id)) {
                     path.add(cursor)
                     if (cursor.id == t.rootId) break
-                    val parentId = cursor.parent; cursor = t.nodes.firstOrNull { it.id == parentId }
+                    val parentId = cursor.parent; cursor = t.node(parentId)
                 }
                 path.reversed()
             }
@@ -171,8 +184,10 @@ class MainActivity : ComponentActivity() {
             }
             OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             ConnectedChoices(listOf("Name", "Size", "Type"), sort) { sort = it }
-            LazyColumn(Modifier.weight(1f)) {
-                items(filtered.distinctBy { it.id }, key = { "node_${if (it.folder) "folder" else "file"}_${it.id}" }) { item ->
+            val browserList = rememberLazyListState()
+            Box(Modifier.weight(1f)) {
+              LazyColumn(Modifier.fillMaxSize().padding(end = 24.dp), state = browserList) {
+                items(filtered, key = { QueueIdentity.lazy(if (it.folder) "folder" else "file", it.id) }) { item ->
                     ListItem(headlineContent = { Text(item.name.ifBlank { "Unnamed" }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(if (item.folder) "${t.children(item.id).size} items · ${formatSize(t.recursiveSize(item.id))}" else formatSize(item.size), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { Icon(if (item.folder) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
                         trailingContent = { Row {
@@ -190,8 +205,10 @@ class MainActivity : ComponentActivity() {
                         } },
                         modifier = Modifier.clickable(enabled = item.folder) { current = item.id })
                 }
+              }
+              ScrollControls(browserList)
             }
-            Text("${t.fileCount(t.rootId)} files · ${formatSize(t.recursiveSize(t.rootId))}", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text("${t.folderCount(current ?: t.rootId)} folders · ${t.fileCount(current ?: t.rootId)} files · ${formatSize(t.recursiveSize(current ?: t.rootId))}", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             Box {
                 SplitButtonLayout(leadingButton = { SplitButtonDefaults.LeadingButton(onClick = { enqueue(if (selected.isEmpty()) setOf(t.rootId) else selected, preferences.zipDefault && t.link.isFolder) }) { Text(if (selected.isEmpty()) "Download All" else "Download (${selected.size})", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) } }, trailingButton = { SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }) { Icon(Icons.Default.ArrowDropDown, "More") } })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -215,7 +232,9 @@ class MainActivity : ComponentActivity() {
     val page by vm.pageIndex.collectAsStateWithLifecycle()
     var confirmCancel by remember { mutableStateOf(false) }
     if (confirmCancel) AlertDialog(onDismissRequest = { confirmCancel = false }, title = { Text("Cancel all downloads?") }, text = { Text("Pending files will be deleted.") }, confirmButton = { TextButton(onClick = { confirmCancel = false; vm.action("cancel_all", -1) }) { Text("Cancel all") } }, dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Keep") } })
-    LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
+    val queueList = rememberLazyListState()
+    Box(Modifier.fillMaxSize().padding(16.dp)) {
+      LazyColumn(Modifier.fillMaxSize().padding(end = 24.dp), state = queueList) {
         item(key = "downloads_header") {
             Text("Downloads", style = MaterialTheme.typography.headlineMedium)
             if (summary.total > 0) {
@@ -236,11 +255,11 @@ class MainActivity : ComponentActivity() {
                 Row {
                     TextButton(enabled = page > 0, onClick = { vm.setPage(page - 1) }) { Text("Previous") }
                     Text("Page ${page + 1}", Modifier.padding(top = 12.dp))
-                    TextButton(enabled = entries.size == 100, onClick = { vm.setPage(page + 1) }) { Text("Next") }
+                    TextButton(enabled = (page + 1) * 100 < when (filter) { "Active" -> summary.active; "Paused" -> summary.paused; "Done" -> summary.done; else -> summary.total }, onClick = { vm.setPage(page + 1) }) { Text("Next") }
                 }
             }
         }
-        items(entries.distinctBy { it.id }, key = { "download_${it.id}" }) { entry ->
+        items(entries.distinctBy { it.id }, key = { QueueIdentity.lazy("download", it.id.toString()) }) { entry ->
             Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { Column(Modifier.padding(16.dp)) {
                 Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Text("${entry.status} · ${formatSize(entry.downloaded)} / ${formatSize(entry.total)}")
                 if (entry.saveMode == "zip") Text("${entry.packedFiles} / ${entry.totalFiles} files packed", maxLines = 1, softWrap = false)
@@ -253,6 +272,11 @@ class MainActivity : ComponentActivity() {
                     if (entry.status in listOf("ACTIVE", "QUEUED")) TextButton(onClick = { vm.action("pause", entry.id) }) { Text("Pause") }
                     if (entry.status in listOf("PAUSED", "QUOTA")) TextButton(onClick = { vm.action("resume", entry.id) }) { Text(if (entry.status == "PAUSED" && entry.error != null) "Retry" else "Resume") }
                     if (entry.status !in listOf("COMPLETED", "CANCELLED")) TextButton(onClick = { vm.action("cancel", entry.id) }) { Text("Cancel") }
+                    if (entry.status == "COMPLETED" && entry.uri != null) TextButton(onClick = {
+                        val send = Intent(Intent.ACTION_SEND).setType(if (entry.saveMode == "zip") "application/zip" else "application/octet-stream")
+                            .putExtra(Intent.EXTRA_STREAM, Uri.parse(entry.uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        try { context.startActivity(Intent.createChooser(send, "Share file")) } catch (_: android.content.ActivityNotFoundException) { Toast.makeText(context, "No sharing app available", Toast.LENGTH_SHORT).show() }
+                    }) { Text("Share") }
                     if (entry.status == "COMPLETED") TextButton(onClick = {
                         val initial = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:${entry.relativePath.trimEnd('/')}")
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial)
@@ -261,6 +285,8 @@ class MainActivity : ComponentActivity() {
                 }
             } }
         }
+      }
+      ScrollControls(queueList)
     }
 }
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -324,6 +350,39 @@ private fun formatSize(bytes: Long): String = when { bytes >= 1_073_741_824 -> "
                 modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                 else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
             }) { Icon(icons[i], null); Spacer(Modifier.width(4.dp)); Text(mode, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+        }
+    }
+}
+
+@Composable private fun BoxScope.ScrollControls(state: LazyListState) {
+    val scope = rememberCoroutineScope()
+    var visible by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+    var trackHeight by remember { mutableIntStateOf(0) }
+    var scrubJob by remember { mutableStateOf<Job?>(null) }
+    val count = state.layoutInfo.totalItemsCount
+    LaunchedEffect(state.isScrollInProgress, dragging) {
+        if (state.isScrollInProgress || dragging) visible = true else { delay(2000); visible = false }
+    }
+    if (count >= 25 && (visible || dragging)) {
+        val tint = MaterialTheme.colorScheme.primary
+        Canvas(Modifier.align(Alignment.CenterEnd).width(24.dp).fillMaxHeight().onSizeChanged { trackHeight = it.height }
+            .pointerInput(count, trackHeight) {
+                fun scrub(y: Float) {
+                    if (trackHeight > 0) {
+                        val index = ((y / trackHeight).coerceIn(0f, 1f) * (count - 1)).toInt()
+                        scrubJob?.cancel(); scrubJob = scope.launch { state.scrollToItem(index) }
+                    }
+                }
+                detectDragGestures(onDragStart = { dragging = true; scrub(it.y) }, onDragEnd = { dragging = false }, onDragCancel = { dragging = false }) { change, _ -> scrub(change.position.y); change.consume() }
+            }) {
+                val thumb = 48.dp.toPx().coerceAtMost(size.height)
+                val fraction = state.firstVisibleItemIndex.toFloat() / (count - 1).coerceAtLeast(1)
+                drawRoundRect(tint, topLeft = Offset(size.width - 8.dp.toPx(), (size.height - thumb) * fraction), size = Size(6.dp.toPx(), thumb), cornerRadius = CornerRadius(3.dp.toPx()))
+            }
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (state.firstVisibleItemIndex > 0) SmallFloatingActionButton(onClick = { scope.launch { state.scrollToItem(0) } }) { Icon(Icons.Default.KeyboardArrowUp, "Scroll to top") }
+            if (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index != count - 1) SmallFloatingActionButton(onClick = { scope.launch { state.scrollToItem(count - 1) } }) { Icon(Icons.Default.KeyboardArrowDown, "Scroll to bottom") }
         }
     }
 }
