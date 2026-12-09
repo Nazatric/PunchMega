@@ -11,7 +11,7 @@ data class DownloadEntry(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val link: String, val nodeId: String, val nodeKey: String, val name: String,
     val relativePath: String, val total: Long, val downloaded: Long = 0,
-    val uri: String? = null, val speed: Double = 0.0, val status: String = "QUEUED", val error: String? = null
+    val uri: String? = null, @ColumnInfo(defaultValue = "0.0") val speed: Double = 0.0, val status: String = "QUEUED", val error: String? = null
 )
 @Entity(tableName = "recent_links")
 data class RecentLink(@PrimaryKey val link: String, val timestamp: Long)

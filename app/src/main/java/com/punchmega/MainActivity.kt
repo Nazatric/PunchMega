@@ -5,11 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -95,8 +99,21 @@ class MainActivity : ComponentActivity() {
         } else {
             val t = tree!!; val visible = if (node?.folder == true) t.children(node.id) else listOfNotNull(node)
             val filtered = visible.filter { it.name.contains(query, ignoreCase = true) }.let { list -> when (sort) { "Size" -> list.sortedByDescending { if (it.folder) t.filesBelow(it.id).sumOf { f -> f.size } else it.size }; "Type" -> list.sortedWith(compareByDescending<MegaNode> { it.folder }.thenBy { it.name.lowercase() }); else -> list.sortedBy { it.name.lowercase() } } }
-            TextButton(onClick = { current = t.rootId }) { Text("Root") }
-            if (current != t.rootId) TextButton(onClick = { current = node?.parent ?: t.rootId }) { Text("Up: ${node?.name}") }
+            val crumbs = remember(current, t) {
+                val path = mutableListOf<MegaNode>(); var cursor = t.nodes.firstOrNull { it.id == current }; val seen = mutableSetOf<String>()
+                while (cursor != null && seen.add(cursor.id)) {
+                    path.add(cursor)
+                    if (cursor.id == t.rootId) break
+                    val parentId = cursor.parent; cursor = t.nodes.firstOrNull { it.id == parentId }
+                }
+                path.reversed()
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                crumbs.forEachIndexed { index, crumb ->
+                    if (index > 0) Text(" / ", Modifier.padding(top = 12.dp))
+                    TextButton(onClick = { current = crumb.id }) { Text(crumb.name.ifBlank { "Root" }) }
+                }
+            }
             OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             ConnectedChoices(listOf("Name", "Size", "Type"), sort) { sort = it }
             LazyColumn(Modifier.weight(1f)) {
@@ -122,6 +139,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable private fun Downloads(vm: AppViewModel) {
+    val context = LocalContext.current
     val entries by vm.downloads.collectAsStateWithLifecycle()
     LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
         item { Text("Downloads", style = MaterialTheme.typography.headlineMedium) }
@@ -136,6 +154,11 @@ class MainActivity : ComponentActivity() {
                     if (entry.status in listOf("ACTIVE", "QUEUED")) TextButton(onClick = { vm.action("pause", entry.id) }) { Text("Pause") }
                     if (entry.status in listOf("PAUSED", "QUOTA")) TextButton(onClick = { vm.action("resume", entry.id) }) { Text("Resume") }
                     if (entry.status !in listOf("COMPLETED", "CANCELLED")) TextButton(onClick = { vm.action("cancel", entry.id) }) { Text("Cancel") }
+                    if (entry.status == "COMPLETED") TextButton(onClick = {
+                        val initial = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:${entry.relativePath.trimEnd('/')}")
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial)
+                        try { context.startActivity(intent) } catch (_: android.content.ActivityNotFoundException) { Toast.makeText(context, "No folder picker available", Toast.LENGTH_SHORT).show() }
+                    }) { Text("Open Folder") }
                 }
             } }
         }
