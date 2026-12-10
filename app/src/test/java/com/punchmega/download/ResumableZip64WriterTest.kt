@@ -48,6 +48,22 @@ class ResumableZip64WriterTest {
         } finally { file.delete() }
     }
 
+    @Test fun validationFailureRollsBackUnverifiedZipEntry() = runBlocking {
+        val file = File.createTempFile("punchmega-verify", ".zip")
+        try {
+            RandomAccessFile(file, "rw").use { raf ->
+                val writer = ResumableStoredZip64Writer(raf.channel, emptyList())
+                try {
+                    writer.appendVerified(0, "bad", ByteArrayInputStream(byteArrayOf(1, 2, 3)), 3, validate = { error("MAC mismatch") })
+                    fail("Expected validation failure")
+                } catch (error: IllegalStateException) { assertEquals("MAC mismatch", error.message) }
+                assertEquals(0L, raf.channel.size())
+                val valid = writer.append(1, "good", ByteArrayInputStream(byteArrayOf(9)), 1)
+                assertEquals(1, valid.index)
+            }
+        } finally { file.delete() }
+    }
+
     @Test fun failedEntryRollsBackToLastCommittedBoundary() = runBlocking {
         val file = File.createTempFile("punchmega-partial", ".zip")
         try {

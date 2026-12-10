@@ -16,10 +16,12 @@ import androidx.core.app.NotificationCompat
 import com.punchmega.MainActivity
 import com.punchmega.diagnostics.DebugLogger
 import com.punchmega.core.mega.*
+import com.punchmega.core.proxy.*
 import com.punchmega.data.*
 import java.io.FileOutputStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -39,6 +41,12 @@ class DownloadService : Service() {
     private var slots = Semaphore(2)
     private var configured = false
     @Volatile private var transportPaused = false
+    @Volatile private var autoResumeOnNetworkChange = true
+    @Volatile private var networkNeedsResume = false
+    @Volatile private var networkChangedSincePause = false
+    @Volatile private var lastTransportSignature = 0
+    private var reconnectJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val transportFailures = java.util.concurrent.atomic.AtomicInteger(0)
     private var threadsPerFile = 4
     private val api = MegaApi()
@@ -58,6 +66,57 @@ class DownloadService : Service() {
         val wifi = getSystemService(WIFI_SERVICE) as WifiManager
         val wifiMode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
         wifiLock = wifi.createWifiLock(wifiMode, "PunchMega:DownloadWifiLock")
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        lastTransportSignature = connectivity.activeNetwork?.let { network ->
+            connectivity.getNetworkCapabilities(network)?.let(::transportSignature)
+        } ?: 0
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                if (networkNeedsResume) {
+                    networkChangedSincePause = true
+                    reconnectJob?.cancel()
+                }
+            }
+            override fun onAvailable(network: Network) {
+                if (networkNeedsResume) {
+                    networkChangedSincePause = true
+                    scheduleAutoResume()
+                }
+            }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                val signature = transportSignature(capabilities)
+                if (lastTransportSignature != 0 && signature != lastTransportSignature && networkNeedsResume) networkChangedSincePause = true
+                lastTransportSignature = signature
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) scheduleAutoResume()
+            }
+        }
+        networkCallback = callback
+        runCatching { connectivity.registerDefaultNetworkCallback(callback) }
+            .onFailure { DebugLogger.event("Network callback unavailable: ${it.javaClass.simpleName}") }
+        scope.launch {
+            SettingsRepository(this@DownloadService).data.collect { settings ->
+                autoResumeOnNetworkChange = settings.autoResumeNetwork
+                keepWakeLock = settings.keepWakeLock
+                if (!autoResumeOnNetworkChange) { networkNeedsResume = false; networkChangedSincePause = false }
+                val proxyManager = SmartProxyRuntime.manager
+                if (proxyManager.configurationText() != settings.smartProxyConfig) proxyManager.setConfiguration(settings.smartProxyConfig)
+                proxyManager.configure(settings.smartProxyEnabled, if (settings.smartProxyAlways) ProxyRoutingMode.ALWAYS else ProxyRoutingMode.ON_QUOTA)
+                if (!autoResumeOnNetworkChange) stopIfIdle()
+            }
+        }
+        scope.launch {
+            SmartProxyRuntime.manager.wakeChannel.collect {
+                val proxyManager = SmartProxyRuntime.manager
+                val hasAvailableProxy = proxyManager.getProxySnapshot().any { it.bannedUntilEpochMs <= System.currentTimeMillis() }
+                if (transportPaused && networkNeedsResume && proxyManager.state.value.enabled && hasAvailableProxy) {
+                    DebugLogger.event("SmartProxy refreshed; resuming quota-paused transfers")
+                    networkNeedsResume = false; networkChangedSincePause = false
+                    transportPaused = false; transportFailures.set(0)
+                    dao.resumeAll(false)
+                    commandMutex.withLock { schedule() }
+                }
+            }
+        }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = notification("Preparing downloads", 0, 0, -1, 0.0)
@@ -82,6 +141,7 @@ class DownloadService : Service() {
                     }
                 }
                 "pause_all", "cancel_all" -> {
+                    networkNeedsResume = false; networkChangedSincePause = false
                     transportPaused = true
                     val running = synchronized(lock) { jobs.values.toList() }
                     running.forEach { it.cancelAndJoin() }
@@ -104,10 +164,12 @@ class DownloadService : Service() {
                     updateLocks(false)
                 }
                 "resume_all", "retry_failed" -> {
+                    networkNeedsResume = false; networkChangedSincePause = false
                     transportPaused = false; transportFailures.set(0)
                     dao.resumeAll(intent.action == "retry_failed")
                 }
                 "resume" -> dao.get(id)?.let {
+                    networkNeedsResume = false; networkChangedSincePause = false
                     transportPaused = false; transportFailures.set(0)
                     if (it.status !in listOf("COMPLETED", "CANCELLED")) dao.update(it.copy(status = if (it.status == "PUBLISHING") "PUBLISHING" else "QUEUED", error = null))
                     getSystemService(NotificationManager::class.java).cancel((id + 100).toInt())
@@ -169,7 +231,35 @@ class DownloadService : Service() {
     }
     private fun stopIfIdle() {
         val id = synchronized(lock) { if (jobs.isEmpty() && activeCommands == 0) latestStartId else null }
-        if (id != null) { updateLocks(false); stopSelfResult(id) }
+        val keepForReconnect = transportPaused && networkNeedsResume && autoResumeOnNetworkChange
+        if (id != null) {
+            updateLocks(false)
+            if (!keepForReconnect) stopSelfResult(id)
+        }
+    }
+
+    private fun transportSignature(capabilities: NetworkCapabilities): Int =
+        (if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) 1 else 0) or
+            (if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) 2 else 0) or
+            (if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) 4 else 0)
+
+    private fun scheduleAutoResume() {
+        if (!autoResumeOnNetworkChange || !networkNeedsResume || !networkChangedSincePause) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(2_500L)
+            val connectivity = getSystemService(ConnectivityManager::class.java)
+            val network = connectivity.activeNetwork ?: return@launch
+            val capabilities = connectivity.getNetworkCapabilities(network) ?: return@launch
+            if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || !networkNeedsResume || !networkChangedSincePause || !autoResumeOnNetworkChange) return@launch
+            DebugLogger.event("Network changed / reconnected; auto-resuming quota-paused transfers")
+            networkNeedsResume = false
+            networkChangedSincePause = false
+            transportPaused = false
+            transportFailures.set(0)
+            dao.resumeAll(false)
+            commandMutex.withLock { schedule() }
+        }
     }
     private fun updateLocks(active: Boolean) {
         val hold = active && keepWakeLock
@@ -200,6 +290,7 @@ class DownloadService : Service() {
     }
     private suspend fun transfer(id: Long) {
         var entry = dao.get(id) ?: return
+        var integrityRetries = entry.error?.removePrefix("Integrity retry ")?.substringBefore('/')?.toIntOrNull() ?: 0
         try {
             if (entry.status == "PUBLISHING") {
                 val saved = entry.uri ?: error("Missing pending download URI")
@@ -304,12 +395,41 @@ class DownloadService : Service() {
                 } }
 
             }
+            if (entry.saveMode == "file" && SettingsRepository(this).data.first().verifyIntegrity) {
+                val keyBytes = MegaCrypto.decode(entry.nodeKey)
+                require(keyBytes.size == 32) { "Invalid MEGA file key for integrity verification" }
+                entry = entry.copy(status = "VERIFYING", error = null); dao.update(entry)
+                DebugLogger.event("Verifying MEGA MAC for download $id")
+                val computed = contentResolver.openInputStream(uri)?.use { input -> MegaMacVerifier.calculate(input, entry.total, keyBytes) }
+                    ?: error("Could not read pending file for integrity verification")
+                val expected = keyBytes.copyOfRange(24, 32)
+                if (!java.security.MessageDigest.isEqual(expected, computed)) {
+                    DebugLogger.event("MEGA MAC mismatch for download $id expected=${expected.joinToString("") { "%02x".format(it) }} computed=${computed.joinToString("") { "%02x".format(it) }}")
+                    throw MegaMacMismatchException(expected, computed)
+                }
+                DebugLogger.event("MEGA MAC verified for download $id")
+            }
             entry = entry.copy(status = "PUBLISHING", downloaded = entry.total); dao.update(entry)
             store.publish(uri); dao.update(entry.copy(status = "COMPLETED")); transportFailures.set(0); dao.deleteSegments(id); DebugLogger.event("Download $id published uri=$uri")
         } catch (e: CancellationException) {
             DebugLogger.event("Download $id interrupted")
             withContext(NonCancellable) { dao.update(entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else "PAUSED", speed = 0.0)) }
             throw e
+        } catch (e: MegaMacMismatchException) {
+            DebugLogger.event("Integrity failure for download $id expected=${e.expectedHex} computed=${e.computedHex}")
+            if (entry.saveMode == "file" && integrityRetries < 2) {
+                entry.uri?.let { saved -> contentResolver.openFileDescriptor(Uri.parse(saved), "rwt")?.use { } }
+                dao.deleteSegments(id)
+                val retry = entry.copy(status = "QUEUED", downloaded = 0L, speed = 0.0, error = "Integrity retry ${integrityRetries + 1}/2")
+                dao.update(retry)
+                val link = MegaUrlParser.parse(entry.link)
+                runCatching { api.invalidateCdn(entry.nodeId, if (link?.isFolder == true) link.id else null) }
+                DebugLogger.event("Retrying corrupted file $id from byte zero, attempt ${integrityRetries + 1}/2")
+                transfer(id)
+            } else {
+                val failed = entry.copy(status = "FAILED", speed = 0.0, error = "Integrity check failed (corrupted transfer) — tap Retry")
+                dao.update(failed); showRecovery(failed)
+            }
         } catch (e: Exception) {
             DebugLogger.event("Download $id paused: ${e.javaClass.simpleName}: ${e.message}")
             entry = entry.copy(status = if (entry.status == "PUBLISHING") "PUBLISHING" else if (e is QuotaExceededException) "QUOTA" else "PAUSED", speed = 0.0, error = e.message ?: "Download failed")
@@ -327,6 +447,8 @@ class DownloadService : Service() {
     }
     private fun pauseAllForFailure(excludedId: Long, status: String, reason: String) {
         transportPaused = true
+        networkNeedsResume = status == "QUOTA" || reason.contains("Connection failed", ignoreCase = true)
+        networkChangedSincePause = false
         synchronized(lock) { activeCommands++ }
         scope.launch {
             try {
@@ -387,6 +509,14 @@ class DownloadService : Service() {
         scope.cancel()
         stopSelf()
     }
-    override fun onDestroy() { DebugLogger.event("Download service destroyed"); scope.cancel(); if (::wakeLock.isInitialized && wakeLock.isHeld) wakeLock.release(); super.onDestroy() }
+    override fun onDestroy() {
+        DebugLogger.event("Download service destroyed")
+        reconnectJob?.cancel()
+        networkCallback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
+        scope.cancel()
+        if (::wakeLock.isInitialized && wakeLock.isHeld) wakeLock.release()
+        if (::wifiLock.isInitialized && wifiLock.isHeld) wifiLock.release()
+        super.onDestroy()
+    }
     override fun onBind(intent: Intent?): IBinder? = null
 }

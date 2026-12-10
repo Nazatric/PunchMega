@@ -36,7 +36,7 @@ class SegmentedDownloader(private val client: OkHttpClient = MegaHttp.client) {
             val start = segment.offset - segment.offset % 16
             val request = Request.Builder().url(url).header("Range", "bytes=$start-${segment.end - 1}")
                 .header("Accept-Encoding", "identity").build()
-            client.newCall(request).execute().use { response ->
+            MegaHttp.execute(request, client).use { response ->
                 if (response.code == 509 || response.code == 429) throw QuotaExceededException()
                 if (response.code == 200) throw RangeUnsupportedException()
                 if (response.code != 206) throw IOException("Unexpected CDN response: ${response.code}")

@@ -1,6 +1,7 @@
 package com.punchmega.core.mega
 
 import com.punchmega.diagnostics.DebugLogger
+import com.punchmega.core.proxy.SmartProxyRuntime
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -28,7 +29,7 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
         val endpoint = apiUrl.toHttpUrl().newBuilder().addQueryParameter("id", sequence.incrementAndGet().toString()).apply { if (folder != null) addQueryParameter("n", folder) }.build()
         val request = Request.Builder().url(endpoint).post(JsonArray(commands).toString().toRequestBody("application/json".toMediaType())).build()
         DebugLogger.event("API request count=${commands.size} folder=${folder != null}")
-        client.newCall(request).execute().use { response ->
+        MegaHttp.execute(request, client).use { response ->
             DebugLogger.event("API HTTP ${response.code}")
             if (response.code == 509 || response.code == 429) throw QuotaExceededException()
             if (!response.isSuccessful) throw MegaApiException("Mega API HTTP ${response.code}", retryable = response.code >= 500)
@@ -53,6 +54,10 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
             if (result is JsonObject) return result
             val code = (result as? JsonPrimitive)?.intOrNull
             DebugLogger.event("API error code=$code")
+            if (code == -17) {
+                SmartProxyRuntime.manager.onQuotaLimit()
+                throw QuotaExceededException(fromApiError = true)
+            }
             val message = when (code) {
                 -9 -> "This link or item is unavailable."
                 -16 -> "Access to this item is blocked."
@@ -69,10 +74,18 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
     }
     private suspend fun objects(commands: List<JsonObject>, folder: String?): List<JsonObject> {
         var failure: IOException? = null
+        var retriedApiQuotaThroughProxy = false
         for (attempt in 0..3) {
             try { return call(commands, folder).map(::parseObject) }
             catch (e: CancellationException) { throw e }
-            catch (e: QuotaExceededException) { throw e }
+            catch (e: QuotaExceededException) {
+                if (e.fromApiError && !retriedApiQuotaThroughProxy && SmartProxyRuntime.manager.state.value.enabled) {
+                    retriedApiQuotaThroughProxy = true
+                    SmartProxyRuntime.manager.onQuotaLimit()
+                    continue
+                }
+                throw e
+            }
             catch (e: IOException) {
                 if ((e is MegaApiException && !e.retryable) || attempt == 3) throw e
                 failure = e
@@ -83,6 +96,7 @@ class MegaApi(private val client: OkHttpClient = MegaHttp.metadataClient, privat
     }
     suspend fun folder(id: String): JsonArray = objects(listOf(buildJsonObject { put("a", "f"); put("c", 1); put("r", 1); put("ca", 1) }), id).first()["f"]?.jsonArray ?: throw MegaApiException("Folder index missing")
     suspend fun file(id: String, folder: String? = null): JsonObject = objects(listOf(fileCommand(id, folder != null)), folder).first()
+    fun invalidateCdn(id: String, folder: String? = null) { cache.remove("${folder.orEmpty()}:$id") }
     suspend fun cdn(id: String, folder: String? = null, forceRefresh: Boolean = false): String {
         val cacheKey = "${folder.orEmpty()}:$id"
         if (forceRefresh) cache.remove(cacheKey)
