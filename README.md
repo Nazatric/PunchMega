@@ -22,6 +22,7 @@
   <a href="#features">Features</a> ·
   <a href="#downloads-and-resuming">Downloads and resuming</a> ·
   <a href="#builds-and-validation">Builds and validation</a> ·
+  <a href="https://nazatric.github.io/PunchMega/">Support PunchMega</a> ·
   <a href="#privacy-and-known-limitations">Privacy and limitations</a>
 </p>
 
@@ -29,7 +30,7 @@
 
 PunchMega is an independent Android client for **public MEGA links**. Browse a shared folder, select individual files or folders, and download them to your device. The queue stays in the app, so you can pause, resume, retry, or cancel work without losing track of what is happening.
 
-It is not affiliated with or endorsed by MEGA.
+It is not affiliated with or endorsed by MEGA. If PunchMega has been useful to you, you can [support its continued development](https://nazatric.github.io/PunchMega/).
 
 ## Quick start
 
