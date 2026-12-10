@@ -17,12 +17,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache 2.0 license" /></a>
 </p>
 
+<p align="center"><a href="https://nazatric.github.io/PunchMega/"><strong>Support PunchMega via UPI →</strong></a></p>
+
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#features">Features</a> ·
   <a href="#downloads-and-resuming">Downloads and resuming</a> ·
   <a href="#builds-and-validation">Builds and validation</a> ·
-  <a href="https://nazatric.github.io/PunchMega/">Support PunchMega</a> ·
   <a href="#privacy-and-known-limitations">Privacy and limitations</a>
 </p>
 
@@ -30,7 +31,7 @@
 
 PunchMega is an independent Android client for **public MEGA links**. Browse a shared folder, select individual files or folders, and download them to your device. The queue stays in the app, so you can pause, resume, retry, or cancel work without losing track of what is happening.
 
-It is not affiliated with or endorsed by MEGA. If PunchMega has been useful to you, you can [support its continued development](https://nazatric.github.io/PunchMega/).
+It is not affiliated with or endorsed by MEGA.
 
 ## Quick start
 
@@ -39,6 +40,8 @@ It is not affiliated with or endorsed by MEGA. If PunchMega has been useful to y
 For a ready-to-install build, open [Releases](https://github.com/Nazatric/PunchMega/releases/latest) and download an APK. The **universal** APK is the simplest choice for most devices; `arm64` and `arm32` are available for devices with a known ABI. For a development build, use the **debug APK** from a successful [Android build run](https://github.com/Nazatric/PunchMega/actions/workflows/android-build.yml).
 
 Install on Android 10 (API 29) or newer. Android may ask you to allow installation from the app you used to open the APK. Release APKs are signed when the repository's signing secrets are configured; otherwise they are unsigned.
+
+<p><strong>Enjoying PunchMega?</strong> <a href="https://nazatric.github.io/PunchMega/">Sponsor the project via UPI</a>.</p>
 
 ### Start a download
 
