@@ -290,12 +290,12 @@ class DownloadService : Service() {
     }
     private suspend fun transfer(id: Long) {
         var entry = dao.get(id) ?: return
+        var integrityRetries = entry.error?.removePrefix("Integrity retry ")?.substringBefore('/')?.toIntOrNull() ?: 0
         try {
             if (entry.status == "PUBLISHING") {
                 val saved = entry.uri ?: error("Missing pending download URI")
                 store.publish(Uri.parse(saved)); dao.update(entry.copy(status = "COMPLETED", downloaded = entry.total)); return
             }
-            val integrityRetries = entry.error?.removePrefix("Integrity retry ")?.substringBefore('/')?.toIntOrNull() ?: 0
             entry = entry.copy(status = "ACTIVE", error = null); dao.update(entry)
             val link = MegaUrlParser.parse(entry.link) ?: error("Invalid saved link")
             val url = if (entry.saveMode == "file" && entry.total > 0) api.cdn(entry.nodeId, if (link.isFolder) link.id else null) else null

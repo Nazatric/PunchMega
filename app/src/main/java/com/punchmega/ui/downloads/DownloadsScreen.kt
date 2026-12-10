@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
@@ -27,6 +28,7 @@ import com.punchmega.core.proxy.ProxyEndpoint
 import com.punchmega.download.DownloadText
 import com.punchmega.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 

@@ -141,7 +141,7 @@ class LocalMegaStreamServer(
         val alignedStart = start - start % AES_BLOCK_SIZE
         var discardRemaining = (start - alignedStart).toInt()
         val wanted = end - start + 1L
-        val encryptedLength = discard.toLong() + wanted
+        val encryptedLength = discardRemaining.toLong() + wanted
         val cipher = MegaCrypto.ctr(key, alignedStart)
         openEncryptedRange(alignedStart, alignedStart + encryptedLength - 1L).use { upstream ->
             val buffer = ByteArray(STREAM_BUFFER_SIZE)
