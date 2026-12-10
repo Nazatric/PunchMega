@@ -11,7 +11,7 @@ plugins {
 android {
     namespace = "com.punchmega"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
-    defaultConfig { applicationId = "com.punchmega"; minSdk = 29; targetSdk = 36; versionCode = 4; versionName = "1.1" }
+    defaultConfig { applicationId = "com.punchmega"; minSdk = 29; targetSdk = 36; versionCode = 5; versionName = "1.2" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }

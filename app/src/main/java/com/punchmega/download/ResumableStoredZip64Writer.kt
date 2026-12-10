@@ -35,7 +35,18 @@ class ResumableStoredZip64Writer(
         channel.position(offset)
     }
 
-    suspend fun append(index: Int, path: String, input: InputStream, size: Long, onBytes: suspend (Long) -> Unit = {}): ZipCommittedEntry {
+    suspend fun append(index: Int, path: String, input: InputStream, size: Long, onBytes: suspend (Long) -> Unit = {}): ZipCommittedEntry =
+        appendInternal(index, path, input, size, onBytes) { }
+
+    suspend fun appendVerified(
+        index: Int, path: String, input: InputStream, size: Long,
+        onBytes: suspend (Long) -> Unit = {}, validate: suspend () -> Unit
+    ): ZipCommittedEntry = appendInternal(index, path, input, size, onBytes, validate)
+
+    private suspend fun appendInternal(
+        index: Int, path: String, input: InputStream, size: Long,
+        onBytes: suspend (Long) -> Unit, validate: suspend () -> Unit
+    ): ZipCommittedEntry {
         require(index >= 0 && size >= 0 && entries.none { it.index == index })
         val safePath = path.replace('\\', '/')
         require(safePath.isNotBlank() && !safePath.startsWith('/') && safePath.split('/').none { it == ".." })
@@ -64,6 +75,7 @@ class ResumableStoredZip64Writer(
                 onBytes(count.toLong())
             }
             if (input.read() != -1) throw java.io.IOException("Entry contains more than $size bytes")
+            validate()
             val checksum = crc.value
             write(little(24).putInt(DATA_DESCRIPTOR).putInt(checksum.toInt()).putLong(size).putLong(size).ready())
             channel.force(false)

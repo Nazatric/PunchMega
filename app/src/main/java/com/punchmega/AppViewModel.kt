@@ -25,6 +25,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val page = MutableStateFlow(0)
     private val filter = MutableStateFlow("All")
     val pageIndex = page.asStateFlow(); val downloadFilter = filter.asStateFlow()
+    private val _downloadsRequested = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val downloadsRequested = _downloadsRequested.asSharedFlow()
     val summary = dao.summary().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), QueueSummary(0, 0, 0, 0, 0, 0.0, 0, 0))
     @OptIn(ExperimentalCoroutinesApi::class)
     val downloads = combine(page, filter) { p, f -> p to f }.flatMapLatest { (p, f) -> dao.observePage(f, 100, p * 100) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -109,6 +111,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (dao.insertArchive(queue, items) != 0L) startService(null, -1) else _error.value = "This archive is already in the queue."
         }
     }
+    fun enqueueLinks(links: List<MegaLink>, asZip: Boolean? = null) {
+        val uniqueLinks = links.distinctBy { it.id + ":" + it.key }
+        if (uniqueLinks.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO + handler) {
+            val defaultZip = settings.data.first().zipDefault
+            var inserted = 0
+            for (link in uniqueLinks) {
+                val tree = MegaTreeResolver(MegaApi()).resolve(link)
+                val files = tree.filesBelow(tree.rootId).distinctBy { it.id }.filter { it.rawKey != null }
+                if (files.isEmpty()) continue
+                val root = tree.node(tree.rootId)
+                val shouldZip = asZip ?: (defaultZip && link.isFolder)
+                if (shouldZip) {
+                    val names = mutableSetOf<String>()
+                    val items = files.mapIndexed { index, file ->
+                        val parts = mutableListOf<String>()
+                        var parent = tree.node(file.parent)
+                        val seen = mutableSetOf<String>()
+                        while (parent != null && parent.id != root?.id && seen.add(parent.id)) {
+                            parts.add(SavePathSanitizer.component(parent.name))
+                            parent = tree.node(parent.parent)
+                        }
+                        val directory = parts.asReversed().joinToString("/").let { if (it.isEmpty()) "" else "$it/" }
+                        val base = SavePathSanitizer.component(file.name)
+                        var path = directory + base; var suffix = 2
+                        while (!names.add(path)) path = directory + SavePathSanitizer.component("${base.take(60)}_${suffix++}")
+                        ArchiveItem(0, index, file.id, file.rawKey!!, path, file.size)
+                    }
+                    val name = ZipArchiveName.forSelection(null, root?.name, link.original)
+                    val digest = java.security.MessageDigest.getInstance("SHA-256").apply {
+                        files.map { it.id }.sorted().forEach { update(it.toByteArray(Charsets.UTF_8)); update(0) }
+                    }.digest().joinToString("") { "%02x".format(it) }
+                    val zip = DownloadEntry(link = link.original, nodeId = digest, nodeKey = "", name = name,
+                        relativePath = "Download/PunchMega/", total = files.sumOf { it.size }, sourceId = link.id,
+                        saveMode = "zip", totalFiles = files.size)
+                    if (dao.insertArchive(zip, items) != 0L) inserted++
+                } else {
+                    val entries = files.map { file ->
+                        val parts = mutableListOf<String>()
+                        var parent = tree.node(file.parent)
+                        val seen = mutableSetOf<String>()
+                        while (parent != null && parent.id != root?.id && seen.add(parent.id)) {
+                            parts.add(parent.name)
+                            parent = tree.node(parent.parent)
+                        }
+                        val path = SavePathSanitizer.directory(if (link.isFolder) root?.name else null, link.original, parts.reversed())
+                        DownloadEntry(link = link.original, nodeId = file.id, nodeKey = file.rawKey!!,
+                            name = file.name, relativePath = path, total = file.size, sourceId = link.id)
+                    }
+                    inserted += entries.chunked(100).sumOf { dao.insertUnique(it) }
+                }
+            }
+            if (inserted > 0) {
+                startService(null, -1)
+                _downloadsRequested.tryEmit(Unit)
+            } else _error.value = "No new readable files were added to the queue."
+        }
+    }
+
     fun action(action: String, id: Long) {
         try { startService(action, id) } catch (e: Exception) { _error.value = e.message ?: "Could not start download service" }
     }

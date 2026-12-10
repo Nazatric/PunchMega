@@ -10,6 +10,17 @@ object MegaUrlParser {
     private val token = Regex("[A-Za-z0-9_-]+")
     private val hostStart = Regex("(?i)(?<![A-Za-z0-9_.-])(?:https?://)?mega\\.(?:nz|co\\.nz)(?=/)")
     private fun whitespace(c: Char) = c.isWhitespace() || Character.isSpaceChar(c) || c == '\u200b' || c == '\ufeff'
+
+    /** Finds modern and legacy public links in pasted chat text, retaining the key-space repair. */
+    fun extractAll(input: String): List<MegaLink> {
+        val starts = hostStart.findAll(input).map { it.range.first }.toList()
+        return starts.mapIndexedNotNull { index, start ->
+            val end = starts.getOrNull(index + 1) ?: input.length
+            val candidate = input.substring(start, end)
+            parseCandidate(candidate) ?: candidate.filterNot(::whitespace).takeIf { it != candidate }?.let(::parseCandidate)
+        }.distinctBy { listOf(it.id, it.key, it.isFolder, it.targetId.orEmpty()).joinToString("\\u0000") }
+    }
+
     fun parse(input: String): MegaLink? {
         val first = parseCandidate(input)
         if (first != null) return first

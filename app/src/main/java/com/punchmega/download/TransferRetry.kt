@@ -3,8 +3,10 @@ package com.punchmega.download
 import java.io.IOException
 import com.punchmega.core.mega.SavePathSanitizer
 import com.punchmega.core.mega.QuotaExceededException
+import com.punchmega.core.proxy.SmartProxyRuntime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 object TransferRetry {
     val backoffMillis = listOf(2_000L, 4_000L, 8_000L, 15_000L, 20_000L)
@@ -13,7 +15,7 @@ object TransferRetry {
         operation: suspend () -> T,
         onRetry: suspend (attempt: Int) -> Unit,
         shouldRetry: (IOException) -> Boolean = { it !is QuotaExceededException },
-        wait: suspend (Long) -> Unit = { delay(it) }
+        wait: suspend (Long) -> Unit = { millis -> withTimeoutOrNull(millis) { SmartProxyRuntime.manager.wakeChannel.first() } }
     ): T {
         var retries = 0
         while (true) {

@@ -30,6 +30,13 @@ class MegaApiClientTest {
             assertEquals("public", MegaApi.fileCommand("public", false).getValue("p").jsonPrimitive.content)
         } finally { server.shutdown() }
     }
+    @Test fun eoverquotaMapsToQuotaRecovery() {
+        try {
+            MegaApi.parseObject(JsonPrimitive(-17))
+            fail("-17 must be treated as a quota pause")
+        } catch (_: QuotaExceededException) { }
+    }
+
     @Test fun expiredCdnRefreshBypassesBriefUrlCache() = runBlocking {
         val server = MockWebServer()
         try {

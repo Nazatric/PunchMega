@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-class QuotaExceededException : java.io.IOException("IP quota reached. Toggle Airplane Mode or switch VPN, then tap Resume.")
+class QuotaExceededException(val fromApiError: Boolean = false) : java.io.IOException("MEGA transfer quota reached. Switch network/IP, refresh proxies, or resume later.")
 
 /** Streams to a seekable pending file. The caller owns persistence, publication and deletion. */
 class MegaStreamDownloader(private val client: OkHttpClient = MegaHttp.client) {
@@ -18,7 +18,7 @@ class MegaStreamDownloader(private val client: OkHttpClient = MegaHttp.client) {
         require(destination.size() >= downloadedBytes) { "Persisted offset exceeds file length" }
         val requestedOffset = downloadedBytes - downloadedBytes % 16
         val request = Request.Builder().url(url).header("Range", "bytes=$requestedOffset-").header("Accept-Encoding", "identity").build()
-        client.newCall(request).execute().use { response ->
+        MegaHttp.execute(request, client).use { response ->
             if (response.code == 509 || response.code == 429) throw QuotaExceededException()
             if (response.code != 206 && response.code != 200) throw java.io.IOException("Unexpected CDN response: ${response.code}")
             // A server that ignores Range returned the full body: discard the old prefix.
